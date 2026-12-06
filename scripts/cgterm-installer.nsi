@@ -61,23 +61,13 @@ Section "CGTerm (required)" SecMain
   File /nonfatal "..\dist\win32\cgchat.exe"
   File /nonfatal "..\dist\win32\cgedit.exe"
 
-  ; SDL runtime DLLs
-  File "..\dist\win32\SDL.dll"
-  File /nonfatal "..\dist\win32\SDL_mixer.dll"
-
-  ; Assets
+  ; Runtime DLLs, assets and licence texts exactly as in the portable zip
+  ; (build it first: scripts/cross-compile-win.sh)
+  File "..\dist\win32\*.dll"
   SetOutPath "$INSTDIR\assets"
-  File "..\assets\*.bmp"
-  File "..\assets\*.kbd"
-  File "..\assets\*.wav"
-  File /nonfatal "..\assets\*.xm"
-  File /nonfatal "..\assets\*.mod"
-  File /nonfatal "..\assets\*.txt"
-  File /nonfatal "..\assets\*.md"
-
-  ; Font grid bitmaps
-  SetOutPath "$INSTDIR\assets\fonts"
-  File "..\assets\fonts\*.bmp"
+  File /r "..\dist\win32\assets\*.*"
+  SetOutPath "$INSTDIR\licenses"
+  File "..\dist\win32\licenses\*.*"
 
   ; Documentation
   SetOutPath "$INSTDIR"
@@ -134,6 +124,8 @@ Section "Uninstall"
   Delete "$INSTDIR\cgedit.exe"
   Delete "$INSTDIR\SDL.dll"
   Delete "$INSTDIR\SDL_mixer.dll"
+  Delete "$INSTDIR\*.dll"
+  RMDir /r "$INSTDIR\licenses"
   Delete "$INSTDIR\README.txt"
   Delete "$INSTDIR\cgterm.cfg"
   Delete "$INSTDIR\uninstall.exe"

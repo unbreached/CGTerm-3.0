@@ -142,7 +142,7 @@ Oldschool terminal. Modern systems.
     zoom, status line, auto ZMODEM, transfer log, capture
 
   FONT SYSTEM
-  - 10 header fonts and 9 menu body fonts included
+  - 6 header fonts and 10 menu body fonts included
   - Font selector in settings (Z = Font settings)
   - Fonts: C64 Pro Mono, Youre Gone, PXFX Disco, Edit Undo,
     Ed Undot, Nihonium 113, Homespun, Welbut, Blrrpixs,
@@ -190,19 +190,20 @@ Oldschool terminal. Modern systems.
   - DEC line drawing, xterm function keys, Alt+letter hotkeys
 
   KEYBOARD & INPUT
-  - Any .kbd file in the assets folder selectable from the menu
+  - Any .kbd file in the assets folder selectable from the menu;
+    your own table goes in ~/.cgterm-kbd
   - Clipboard paste support (Cmd-V / Ctrl-V), paced to baud,
     UTF-8 and accented letters transliterated for PETSCII
   - Macro recording and playback (RETURN, cursor keys and
     function keys included)
 
   PLATFORM SUPPORT
-  - macOS (native .app bundle, Apple Silicon)
+  - macOS (native .app bundle, Apple Silicon, built on macOS 26)
   - Linux (build from source, make install)
-  - Windows (portable zip, just unzip and run)
+  - Windows 10 or later (portable zip, just unzip and run)
   - Cross-compilation from macOS using MinGW
 
-  CODE QUALTY
+  CODE QUALITY
   - Complete project restructure (src/, assets/, scripts/)
   - Buffer overflow protection throughout
   - Safe string handling (snprintf everywhere)

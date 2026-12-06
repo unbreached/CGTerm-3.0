@@ -11,6 +11,7 @@ permissions:
 jobs:
   linux:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -21,10 +22,18 @@ jobs:
         run: make
       - name: Regression tests
         run: make test
+      - name: Source tarball builds and installs
+        run: |
+          make dist-src
+          mkdir /tmp/tb && tar xzf dist/CGTerm-3.0-source.tar.gz -C /tmp/tb
+          make -C /tmp/tb/CGTerm-3.0
+          make -C /tmp/tb/CGTerm-3.0 install DESTDIR=/tmp/tb/root
+          test -x /tmp/tb/root/usr/local/bin/cgterm
 
   # The same suites under AddressSanitizer + UBSan, plus the disk-image fuzzer.
   sanitizers:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -33,13 +42,14 @@ jobs:
           sudo apt-get install -y libsdl1.2-dev libopenmpt-dev lrzsz
       - name: Tests under ASan/UBSan
         run: make test-asan
-      - name: Disk image fuzzer
-        run: make fuzz
+      - name: Fuzzers (disk image, Telnet, ANSI)
+        run: make fuzz FUZZ_SEED=${{ github.run_number }}
 
   # The 32-bit package that is actually released (scripts/cross-compile-win.sh),
   # not just the 64-bit MSYS2 build below.
   windows-release-cross:
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install cross toolchain
@@ -48,9 +58,16 @@ jobs:
           sudo apt-get install -y gcc-mingw-w64-i686 zip rsync
       - name: Cross-compile the release package
         run: bash scripts/cross-compile-win.sh
+      - name: Check the package contents
+        run: |
+          unzip -l dist/CGTerm-3.0-win32.zip > zip.txt
+          for f in cgterm.exe SDL.dll assets/startup.ans assets/help.txt licenses/CGTerm-LICENSE.txt licenses/SDL-COPYING.txt; do
+            grep -q "win32/$f" zip.txt || { echo "missing from the zip: $f"; exit 1; }
+          done
 
   macos:
     runs-on: macos-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -62,6 +79,7 @@ jobs:
 
   windows-mingw:
     runs-on: windows-latest
+    timeout-minutes: 30
     defaults:
       run:
         shell: msys2 {0}

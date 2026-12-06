@@ -174,11 +174,11 @@ if [ "$HAVE_SDL_MIXER" = "1" ]; then
         case "$(basename "$p")" in smpeg.dll|libFLAC-8.dll) continue ;; esac
         if [ -f "$p" ]; then
             cp "$p" "$DIST_DIR/"
-            echo "[+] $(basename $p) copied"
+            echo "[+] $(basename "$p") copied"
         fi
     done
 fi
-rsync -a --exclude='._*' --exclude='.DS_Store' --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' "$ROOT_DIR/assets/" "$DIST_DIR/assets/"
+rsync -a --exclude='._*' --exclude='.DS_Store' --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' --exclude='*.icns' --exclude='C64_TrueType_v1.2.1-STYLE/test' --exclude='*.eot' --exclude='*.woff' --exclude='*.woff2' "$ROOT_DIR/assets/" "$DIST_DIR/assets/"
 cp "$ROOT_DIR/README" "$DIST_DIR/"
 cp "$ROOT_DIR/INSTALL" "$DIST_DIR/"
 
@@ -191,6 +191,18 @@ cp "$SDL_DIR/COPYING" "$DIST_DIR/licenses/SDL-COPYING.txt"
 if [ "$HAVE_SDL_MIXER" = "1" ] && [ -f "$SDL_MIXER_DIR/COPYING.txt" ]; then
     cp "$SDL_MIXER_DIR/COPYING.txt" "$DIST_DIR/licenses/SDL_mixer-COPYING.txt"
 fi
+if [ "$HAVE_SDL_MIXER" = "1" ]; then
+    # libmikmod (LGPL) and libogg/libvorbis (BSD) DLLs are in the zip too
+    for lic in LICENSE.mikmod.txt LICENSE.ogg-vorbis.txt; do
+        if [ -f "$SDL_MIXER_DIR/lib/x86/$lic" ]; then
+            cp "$SDL_MIXER_DIR/lib/x86/$lic" "$DIST_DIR/licenses/"
+        else
+            echo "[!] $lic not found: the zip would ship a DLL without its licence" >&2
+            exit 1
+        fi
+    done
+fi
+cp "$ROOT_DIR/CHANGELOG.md" "$DIST_DIR/CHANGELOG.txt"
 cp "$ROOT_DIR/scripts/cgterm-default.cfg" "$DIST_DIR/cgterm.cfg"
 
 # Strip binaries

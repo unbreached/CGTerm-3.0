@@ -1,16 +1,15 @@
-# Website changes for the 3.0.8 release (www.cgterm.se)
+# Website changes for the 3.0.9 release (www.cgterm.se)
 
 The live page's source is not in this repository, so the text below is
 written to be pasted into the live page. Package file names stay
 `CGTerm-3.0-*` (matching the repo, the branding and the graphics); only
-the program version moves to 3.0.8.
+the program version moves to 3.0.9.
 
-Status: the site is updated for 3.0.5 (GitHub issue #13). 3.0.6, 3.0.7
-and 3.0.8 are published on GitHub, and the download buttons already
-serve 3.0.8. Outstanding on the page: the version strings, the nail
-credit (issue #14), the three changelog blocks below, the font count if
-the page states one, and a new screenshot of the start screen if the
-page shows the old one.
+Status (checked 2026-12-06): the live page shows 3.0.7 and credits
+nail / fire for the ANSI logo, so issue #14 is done. 3.0.8 and 3.0.9 are
+published on GitHub and the download buttons already serve 3.0.9.
+Outstanding on the page: the version strings, the 3.0.9 and 3.0.8
+changelog blocks below, and the font count if the page states one.
 
 How the site gets its files (since 2026-11-08, per issue #13): the
 download buttons point at
@@ -23,10 +22,10 @@ asset names, and the release being marked "latest".
 
 ## 1. Version and credits (everywhere on the page)
 
-- Bump every version string to **3.0.8**: header badge "3.0.8", title
-  "CGTerm 3.0.8: Scene Edition", changelog heading
-  "CGTERM 3.0.8 / SCENE EDITION", footer
-  "CGTerm 3.0.8 · Genesis*Project · 2026".
+- Bump every version string to **3.0.9**: header badge "3.0.9", title
+  "CGTerm 3.0.9: Scene Edition", changelog heading
+  "CGTERM 3.0.9 / SCENE EDITION", footer
+  "CGTerm 3.0.9 · Genesis*Project · 2026".
 - Credits: Code **David "m00p" Jacoby (Genesis*Project)**,
   music Mr.Death, QA **Larry, Jucke, SkyHawk, hedning**.
 - **New credit (issue #14): ANSI logo by nail / fire.** nail drew the
@@ -36,9 +35,54 @@ asset names, and the release being marked "latest".
 - Thank-you for the reports stays: **mrdudz** and **THE-MrMicro**
   (GitHub issues), and **Larry** (transfer testing).
 
-## 2. Changelog: add the 3.0.8, 3.0.7 and 3.0.6 blocks, in that order, above the 3.0.5 block
+## 2. Changelog: add the 3.0.9, 3.0.8, 3.0.7 and 3.0.6 blocks (skip the ones already on the page), in that order, above the 3.0.5 block
 
 ```
+─── 3.0.9 · december 2026 ───
+
+A full review pass: stability, transfers, network, interface, packaging.
+
+Transfers
+[!]A finished download is never thrown away: if the disk image is full, read-only or already holds that name, or the download folder is missing, the file is saved beside the image or in your home folder and the message says where
+[!]A failed transfer says why on screen ("Download failed: Timeout!") instead of closing silently; the last protocol message stays visible in the transfer window
+[!]A disk image that cannot be written back is reported (it used to look like a successful save)
+[!]Punter, Rainbow, XMODEM and ZMODEM give up after a fixed number of blocks without progress instead of looping for ever against a broken or hostile board
+[!]Uploads stop with an error when the file cannot be read, instead of sending a short file as complete
+[!]ZMODEM upload streams after the first acknowledgement (it waited for an answer after every kilobyte); a ZMODEM batch that stops part way reports the files it did save
+[!]XMODEM abort waits for the line to go quiet and sends five CANs, so the board leaves its transfer too
+[!]Multi Punter: time-out while waiting for the next file name, honest end message, odd file names are rewritten instead of dropped
+[!]A second download with the same name becomes GAME.1.PRG, keeping the extension; sizes above 2 GB no longer overflow the progress bar
+[!]Sending files no longer changes the download path; Unjoin returns to the folder that holds the image
+
+Network and terminal
+[!]Client messages (Disconnected, Redialing, connect failed) are drawn correctly in ANSI mode; local echo works in ANSI mode
+[!]Hanging up yourself no longer starts the auto-redial
+[!]Telnet detection also runs in ANSI mode; a 0xFF at the end of a packet on a raw link is no longer held back
+[!]A stalled send waits up to 30 seconds with the screen alive instead of freezing the window
+[!]A log file that cannot be opened gives a message instead of quitting the program
+
+Config files
+[!]Settings, bookmarks and notes can no longer be glued to the previous line when the file lacks a final newline
+[!]Saving keeps file permissions and follows a symlinked config; saving is safe on Windows when a virus scanner holds the file
+[!]The connection history is trimmed and does not repeat the same board every few seconds
+
+Interface
+[+]The menu and the help are readable at zoom 1 (the menu is averaged, not decimated, when shrunk)
+[+]Main menu lists History (Y), Copy screen text (X), Set paths and Unjoin disk image
+[+]Ctrl+V / Cmd+V pastes in the bookmark, notes and macro editors
+[+]Disconnect, quit while connected, dial from History and delete in the file selector ask first; R, V, C and E in the menu say what happened
+[!]File selector: Delete and Rename act on the highlighted row and can no longer hit the navigation lines; an unreadable path opens your home folder; a new disk image asks before replacing an existing one
+[!]The start screen comes back after closing the menu, the help or the bookmarks
+[!]Bookmark editing: empty or invalid entries are refused with a reason, the notes follow a changed host name, the hint row names every key
+[!]Saved music volume applies from the start; 80 columns and the font toggle no longer leave a stray cursor
+[!]Help text corrected: Ctrl colours, paste, keyboard profiles, the left-arrow key
+
+Build and packages
+[!]The Windows zip carries the licence texts of libmikmod and libogg/libvorbis, and the changelog
+[!]About 8 MB of unused font and graphics files removed from the repository and the packages
+[!]gcc on Linux builds without warnings; make clean, uninstall and dist-src work without SDL installed; make install installs the licence texts
+[+]New tests: saving a finished download in every failure case, config files without a final newline; the fuzzers take a seed; CI checks the Windows zip contents and builds the source tarball
+
 ─── 3.0.8 · november 2026 ───
 
 TRANSFERS (checked against C*Base 3.1's own Punter and X-Modem code)
@@ -130,12 +174,12 @@ GitHub release notes.
 
 ## 5. Checklist for the web team
 
-1. Bump the version strings to 3.0.8 (section 1), including the dev
+1. Bump the version strings to 3.0.9 (section 1), including the dev
    log, llms.txt and JSON-LD.
 2. Add the credit "ANSI logo: nail / fire" (section 1, issue #14).
-3. Paste the 3.0.8, 3.0.7 and 3.0.6 changelog blocks (section 2) above
+3. Paste the 3.0.9, 3.0.8, 3.0.7 and 3.0.6 changelog blocks (section 2) above
    the 3.0.5 block.
 4. Replace the start-screen screenshot if the page has one, and fix
    the font list and the screenshot format (section 3).
 5. Reload the page without cache and check that the tag shown under
-   Download reads v3.0.8.
+   Download reads v3.0.9.

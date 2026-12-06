@@ -47,7 +47,7 @@ CGTerm 3.0 is a major overhaul: the codebase is cleaned, the foundation is lifte
 - Connection history with one-key redial
 - 40 bookmark slots with notes, ANSI/PETSCII flag per board
 - Options panel: sound, music volume, baud emulation, zoom, status line, capture, transfer log
-- Keyboard layouts picked from any `.kbd` file in the assets folder
+- Keyboard layouts picked from any `.kbd` file in the assets folder, your own in `~/.cgterm-kbd`
 
 **Scene polish**
 - Demo-style splash: vectorballs, plasma, fire, rotozoom, wireframe morph
@@ -55,15 +55,15 @@ CGTerm 3.0 is a major overhaul: the codebase is cleaned, the foundation is lifte
 - XM/MOD tracker music via libopenmpt, sound effects mixed in
 - Modem theatre: fake AT dial sequence and V.34-ish carrier audio, ESC skips straight to CONNECT
 - CRT power-off effect on quit
-- 15 header and menu fonts, custom font converter (`tools/make_font.py`)
+- 6 header fonts and 10 menu fonts, custom font converter (`tools/make_font.py`)
 
 ## Platforms
 
 | Platform | Status |
 |----------|--------|
-| macOS (Apple Silicon) | Native .app bundle |
+| macOS (Apple Silicon) | Native .app bundle, built on macOS 26 |
 | Linux | Build from source, `make install` |
-| Windows | Portable zip (unzip and run), native MinGW/MSYS2 build |
+| Windows 10 or later | Portable zip (unzip and run), native MinGW/MSYS2 build |
 
 Cross-compilation from macOS to Windows via MinGW.
 
@@ -73,7 +73,7 @@ Grab the latest build from [Releases](https://github.com/unbreached/CGTerm-3.0/r
 
 ### macOS
 
-Open the `.app` bundle. First launch may require right-click → Open, or on macOS 15 System Settings → Privacy & Security → Open Anyway (the build is ad-hoc signed, not notarized).
+Open the `.app` bundle. First launch may require right-click → Open, or on macOS 15 and later System Settings → Privacy & Security → Open Anyway (the build is ad-hoc signed, not notarized).
 
 ### Linux
 
@@ -95,7 +95,7 @@ git clone https://github.com/unbreached/CGTerm-3.0.git
 cd CGTerm-3.0
 make
 make test     # protocol, ANSI and disk-image regression tests (no window, no network)
-make fuzz     # mutation fuzzing of the disk-image parser with the sanitizers on
+make fuzz     # fuzzing of the disk-image, Telnet and ANSI parsers (on macOS: make fuzz FUZZ_SAN=)
 ```
 
 Full guide in [INSTALL](INSTALL). Changelog in [CHANGELOG.md](CHANGELOG.md). Rainbow protocol notes in [docs/RAINBOW.txt](docs/RAINBOW.txt). In-app help with every key: press `?`.

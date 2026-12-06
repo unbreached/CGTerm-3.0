@@ -9,6 +9,7 @@
 #include <windows.h>
 #include <io.h>
 #include <direct.h>
+#include <fcntl.h>
 #else
 #include <unistd.h>
 #include <fcntl.h>

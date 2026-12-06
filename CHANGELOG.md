@@ -3,6 +3,51 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── 3.0.9 · DECEMBER 2026 ───
+
+A full review pass: stability, transfers, network, interface, packaging.
+
+Transfers
+[!]A finished download is never thrown away: if the disk image is full, read-only or already holds that name, or the download folder is missing, the file is saved beside the image or in your home folder and the message says where
+[!]A failed transfer says why on screen ("Download failed: Timeout!") instead of closing silently; the last protocol message stays visible in the transfer window
+[!]A disk image that cannot be written back is reported (it used to look like a successful save)
+[!]Punter, Rainbow, XMODEM and ZMODEM give up after a fixed number of blocks without progress instead of looping for ever against a broken or hostile board
+[!]Uploads stop with an error when the file cannot be read, instead of sending a short file as complete
+[!]ZMODEM upload streams after the first acknowledgement (it waited for an answer after every kilobyte); a ZMODEM batch that stops part way reports the files it did save
+[!]XMODEM abort waits for the line to go quiet and sends five CANs, so the board leaves its transfer too
+[!]Multi Punter: time-out while waiting for the next file name, honest end message, odd file names are rewritten instead of dropped
+[!]A second download with the same name becomes GAME.1.PRG, keeping the extension; sizes above 2 GB no longer overflow the progress bar
+[!]Sending files no longer changes the download path; Unjoin returns to the folder that holds the image
+
+Network and terminal
+[!]Client messages (Disconnected, Redialing, connect failed) are drawn correctly in ANSI mode; local echo works in ANSI mode
+[!]Hanging up yourself no longer starts the auto-redial
+[!]Telnet detection also runs in ANSI mode; a 0xFF at the end of a packet on a raw link is no longer held back
+[!]A stalled send waits up to 30 seconds with the screen alive instead of freezing the window
+[!]A log file that cannot be opened gives a message instead of quitting the program
+
+Config files
+[!]Settings, bookmarks and notes can no longer be glued to the previous line when the file lacks a final newline
+[!]Saving keeps file permissions and follows a symlinked config; saving is safe on Windows when a virus scanner holds the file
+[!]The connection history is trimmed and does not repeat the same board every few seconds
+
+Interface
+[+]The menu and the help are readable at zoom 1 (the menu is averaged, not decimated, when shrunk)
+[+]Main menu lists History (Y), Copy screen text (X), Set paths and Unjoin disk image
+[+]Ctrl+V / Cmd+V pastes in the bookmark, notes and macro editors
+[+]Disconnect, quit while connected, dial from History and delete in the file selector ask first; R, V, C and E in the menu say what happened
+[!]File selector: Delete and Rename act on the highlighted row and can no longer hit the navigation lines; an unreadable path opens your home folder; a new disk image asks before replacing an existing one
+[!]The start screen comes back after closing the menu, the help or the bookmarks
+[!]Bookmark editing: empty or invalid entries are refused with a reason, the notes follow a changed host name, the hint row names every key
+[!]Saved music volume applies from the start; 80 columns and the font toggle no longer leave a stray cursor
+[!]Help text corrected: Ctrl colours, paste, keyboard profiles, the left-arrow key
+
+Build and packages
+[!]The Windows zip carries the licence texts of libmikmod and libogg/libvorbis, and the changelog
+[!]About 8 MB of unused font and graphics files removed from the repository and the packages
+[!]gcc on Linux builds without warnings; make clean, uninstall and dist-src work without SDL installed; make install installs the licence texts
+[+]New tests: saving a finished download in every failure case, config files without a final newline; the fuzzers take a seed; CI checks the Windows zip contents and builds the source tarball
+
 ─── 3.0.8 · NOVEMBER 2026 ───
 
 Licences
@@ -237,10 +282,10 @@ Major update to the C64 BBS terminal MagerValp gave the scene. Same heart: real 
 ─── KNOWN LIMITATIONS ───
 
 [!]BBS = classic Telnet, cleartext on the wire. Trust your network; don’t reuse critical passwords.
-[!]Roadmap (not promised): TLS where boards support it, IPv6, file digests, sandboxing; see GitHub issues/PRs.
+[!]Roadmap (not promised): TLS where boards support it, file digests, sandboxing; see GitHub issues/PRs.
 ─── GREETZ & CREDITS ───
 
-Respect forever to MagerValp for the original CGTerm and the BBS culture it stands for. Scene Edition: code David "m00p" Jacoby (Genesis*Project), music Mr.Death, support mermaid, QA Larry / Jucke / SkyHawk, and every sysop still running a C64 (or bridge) board.
+Respect forever to MagerValp for the original CGTerm and the BBS culture it stands for. Scene Edition: code David "m00p" Jacoby (Genesis*Project), music Mr.Death, ANSI logo nail / fire, support mermaid, QA Larry / Jucke / SkyHawk / hedning, and every sysop still running a C64 (or bridge) board.
 ══════════════════════════════════════════════════════════════════════
   --- end of changelog ---
 ══════════════════════════════════════════════════════════════════════

@@ -75,7 +75,7 @@ This builds a native .app bundle and installs to /Applications.
 
 Dependencies (Homebrew):
 
-    brew install sdl12-compat libopenmpt
+    brew install sdl12-compat libopenmpt dylibbundler
 
 (The old 'sdl' formula was removed from Homebrew;
 sdl12-compat provides the SDL 1.2 API on top of SDL2.
@@ -188,8 +188,10 @@ copied to %APPDATA%\CGTerm the first time the new version runs.
     make test     protocol (XMODEM, Punter, ZMODEM against lrzsz
                   when installed), ANSI emulation and disk-image
                   regression tests; no window and no network
-    make fuzz     mutation fuzzing of the disk-image parser with
-                  AddressSanitizer/UBSan (FUZZ_ITER=n FUZZ_TYPE=d81)
+    make fuzz     fuzzing of the disk-image, Telnet and ANSI
+                  parsers with AddressSanitizer/UBSan
+                  (FUZZ_ITER=n FUZZ_TYPE=d81 FUZZ_SEED=n; on macOS
+                  run it as: make fuzz FUZZ_SAN=)
 
 The same runs in GitHub Actions on Linux, macOS and MinGW
 (.github/workflows/build.yml).
