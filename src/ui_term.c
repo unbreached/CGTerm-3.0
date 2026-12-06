@@ -345,9 +345,9 @@ static int fs_insert_host_file(DiskImage *di, const char *dir, const char *hostn
       break;               /* disk full: di_close rolls the entry back */
     }
   }
-  di_close(to);
+  n = di_close(to);
   fclose(from);
-  return di->status == 72 ? 72 : 0;
+  return (n != 0 || di->status == 72) ? 72 : 0;
 }
 
 /* X inside an image: extract the selected (or every tagged) entry to the

@@ -69,7 +69,7 @@ int di_blocks(ImageType type);      /* data blocks by geometry (683 / 1366 / 320
 int di_status(DiskImage *di, char *status);
 
 ImageFile *di_open(DiskImage *di, const unsigned char *rawname, FileType type, const char *mode);
-void di_close(ImageFile *imgfile);
+int di_close(ImageFile *imgfile);
 int di_read(ImageFile *imgfile, unsigned char *buffer, int len);
 int di_write(ImageFile *imgfile, unsigned char *buffer, int len);
 

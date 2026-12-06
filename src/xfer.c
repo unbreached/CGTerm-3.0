@@ -493,6 +493,8 @@ static int multipunter_read_announcement(char *namebuf, size_t namebufsz, int *i
   }
 
   /* Read rest of filename — terminated by CR, LF, or null (g$ in C*BASE) */
+  {
+  int quiet = 0;
   while (!xfer_cancel) {
     c = xfer_recv_byte(1000);
     if (c == -2) {
@@ -500,9 +502,15 @@ static int multipunter_read_announcement(char *namebuf, size_t namebufsz, int *i
       return 0;
     }
     if (c < 0) {
+      if (++quiet >= 30) {
+        xfer_progress("Filename announcement timed out");
+        return 0;
+      }
       gfx_vbl();
+      xfer_check_kbd();
       continue;
     }
+    quiet = 0;
 
     if (c == '\r' || c == '\n' || c == 0x00) {
       namebuf[pos] = 0;
@@ -525,6 +533,7 @@ static int multipunter_read_announcement(char *namebuf, size_t namebufsz, int *i
       /* Buffer full - stop reading filename */
       break;
     }
+  }
   }
 
   return 0;
@@ -549,10 +558,12 @@ static int multipunter_recv(void) {
     if (!multipunter_read_announcement(remote_name, sizeof(remote_name), &batch_end)) {
       xfer_cleanup_temp_download();
       xfer_batch_mode = 0;
-      menu_draw_message("Multi Punter failed");
+      snprintf(msg, sizeof(msg), "Multi Punter %s - %d file%s received",
+               xfer_cancel ? "cancelled" : "failed", filecount, filecount == 1 ? "" : "s");
+      menu_draw_message(msg);
       menu_show();
       gfx_vbl();
-      return 0;
+      return filecount > 0;
     }
 
     if (batch_end) {
@@ -602,10 +613,14 @@ static int multipunter_recv(void) {
         gfx_vbl();
         return filecount > 0;
       }
-      menu_draw_message("Multi Punter receive failed");
+      xfer_log_result("recv", remote_name, xfer_saved_bytes, timer_get_ticks() - xfer_starttime,
+                      xfer_cancel ? "cancelled" : "FAILED");
+      snprintf(msg, sizeof(msg), "Multi Punter %s at '%.40s' - %d file%s received",
+               xfer_cancel ? "cancelled" : "failed", remote_name, filecount, filecount == 1 ? "" : "s");
+      menu_draw_message(msg);
       menu_show();
       gfx_vbl();
-      return 0;
+      return filecount > 0;
     }
 
     fclose(xfer_recvfile);
@@ -628,10 +643,11 @@ static int multipunter_recv(void) {
 
   xfer_cleanup_temp_download();
   xfer_batch_mode = 0;
-  menu_draw_message("Multi Punter cancelled");
+  snprintf(msg, sizeof(msg), "Multi Punter cancelled - %d file%s received", filecount, filecount == 1 ? "" : "s");
+  menu_draw_message(msg);
   menu_show();
   gfx_vbl();
-  return 0;
+  return filecount > 0;
 }
 
 
@@ -821,6 +837,10 @@ int xfer_save_data(unsigned char *data, int length) {
   return(written);
 }
 
+int xfer_load_error(void) {
+  return xfer_sendfile != NULL && ferror(xfer_sendfile);
+}
+
 int xfer_load_data(unsigned char *data, int length) {
   int l;
   int read = 0;
@@ -914,9 +934,22 @@ int xfer_recv(void) {
   }
 
   if (!status) {
+    char failmsg[128];
+    const char *why = menu_xfer_last_message();
     xfer_log_result("recv", xfer_filename[0] ? xfer_filename : NULL, xfer_saved_bytes,
                     xfer_last_elapsed_ms, xfer_cancel ? "cancelled" : "FAILED");
     xfer_cleanup_temp_download();
+    /* say so: the progress panel just stopping is not an answer */
+    if (xfer_cancel) {
+      snprintf(failmsg, sizeof(failmsg), "Download cancelled");
+    } else if (why[0]) {
+      snprintf(failmsg, sizeof(failmsg), "Download failed: %s", why);
+    } else {
+      snprintf(failmsg, sizeof(failmsg), "Download failed");
+    }
+    menu_draw_message(failmsg);
+    menu_show();
+    gfx_vbl();
   }
 
   return(status);
@@ -1021,10 +1054,18 @@ int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *ex
     total += l;
   }
 
+  {
+    /* a broken block chain (illegal track or sector) ends the read early:
+     * that is a damaged file, not a short one */
+    int badchain = (di->status == 66);
+    di_close(imgfile);
+    di_free_image(di);
+    if (fclose(outh) != 0 || badchain) {
+      dbg("D64-EXTRACT: %s after %d bytes\n", badchain ? "bad block chain" : "write error", total);
+      return(0);
+    }
+  }
   dbg("D64-EXTRACT: OK, extracted %d bytes\n", total);
-  di_close(imgfile);
-  di_free_image(di);
-  fclose(outh);
   return(1);
 }
 
@@ -1095,6 +1136,7 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
   int ok = 0;
 
   xfer_cancel = 0;
+  xfer_saved_bytes = 0;   /* a failed upload must not log the previous transfer's count */
   xfer_confirm_pending = 0;
   xfer_starttime = timer_get_ticks();
   xfer_trace_start(filename);
@@ -1164,7 +1206,12 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
       snprintf(msg, sizeof(msg), "Upload complete: %s", sum);
       menu_draw_message_timed(msg, 5000);
     } else {
-      menu_draw_message_timed(xfer_cancel ? "Upload cancelled" : "Upload FAILED", 5000);
+      char msg[128];
+      const char *why = menu_xfer_last_message();
+      if (xfer_cancel) snprintf(msg, sizeof(msg), "Upload cancelled");
+      else if (why[0]) snprintf(msg, sizeof(msg), "Upload FAILED: %s", why);
+      else snprintf(msg, sizeof(msg), "Upload FAILED");
+      menu_draw_message_timed(msg, 5000);
     }
   } else {
     menu_draw_message("Couldn't open file!");
@@ -1226,6 +1273,7 @@ int xfer_save_file_in_image(char *filename) {
   /* Check disk space before writing */
   {
     int blocks_needed = (xfer_saved_bytes + 253) / 254;
+    if (blocks_needed < 1) blocks_needed = 1;   /* an empty file still takes one block */
     dbg("D64-SAVE: image='%s' file='%s' ftype=%d bytes=%d blocks_needed=%d blocks_free=%d\n",
         cfg_dldir, cleanname, ftype, xfer_saved_bytes, blocks_needed, di->blocksfree);
     if (blocks_needed > di->blocksfree) {
@@ -1280,7 +1328,14 @@ int xfer_save_file_in_image(char *filename) {
   }
 
   fclose(from);
-  di_close(to);
+  if (di_close(to) != 0) {
+    /* the last block could not be allocated: the entry was rolled back */
+    di_free_image(di);
+    menu_draw_message("Disk full! Change path (J) and retry.");
+    menu_show();
+    gfx_vbl();
+    return 0;
+  }
   /* Only now is the data really on disk; a failed write-back keeps the
    * temp file so the user can retry with another image. */
   if (di_free_image(di) != 0) {

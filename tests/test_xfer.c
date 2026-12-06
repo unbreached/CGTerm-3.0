@@ -20,7 +20,9 @@ void cfg_make_private(FILE *f) { (void)f; }
 char cfg_dldir[256] = "/tmp";
 char cfg_xferdir[256] = "/tmp";
 Focus kbd_focus;
-void menu_update_xfer_progress(const char *m, int a, int b) { (void)m; (void)a; (void)b; }
+static char last_progress[80] = "";
+void menu_update_xfer_progress(const char *m, int a, int b) { (void)a; (void)b; if (m && m[0]) snprintf(last_progress, sizeof last_progress, "%s", m); }
+const char *menu_xfer_last_message(void) { return last_progress; }
 void menu_update_xfer_block_progress(const char *m, const char *p, int a, int b) { (void)m; (void)p; (void)a; (void)b; }
 void menu_xfer_feed_byte(unsigned char c) { (void)c; }
 void menu_draw_message(const char *m) { printf("    [msg] %s\n", m); }

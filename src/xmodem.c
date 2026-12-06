@@ -170,6 +170,7 @@ int xmodem_recv(int usecrc) {
   int handshakes = 0;   /* opening handshakes sent without any block arriving */
   int garbage = 0;      /* non-header bytes seen since the last valid block */
   int retries = 0;      /* consecutive bad-block retries (flood cap) */
+  int duplicates = 0;   /* consecutive repeats of an already saved block */
 
   xmodem_buffer_len = 0;
   xmodem_recv_bytes = 0;
@@ -311,6 +312,11 @@ getblock:
         }
 
         if (is_duplicate) {
+          if (++duplicates > 64) {
+            /* the same block over and over: the sender never sees our ACK */
+            xmodem_fail("Remote keeps repeating a block");
+            return 0;
+          }
           xm_send_byte_dbg(XM_ACK);
           XMDBG("[XMODEM] ACK duplicate block=%d expected still=%d\n", blockid, blocknum & 0xff);
           nexthandshake = XM_NAK;
@@ -320,6 +326,7 @@ getblock:
           retries = 0;
           continue;
         }
+        duplicates = 0;
 
         if (blocknum == 0) {
           XMDBG("[XMODEM] block 0 received, not saving\n");

@@ -63,6 +63,7 @@ signed int xfer_recv_byte(int timeout);
 signed int xfer_recv_byte_error(int timeout, int errorcnt);
 int xfer_save_data(unsigned char *data, int length);
 int xfer_load_data(unsigned char *data, int length);
+int xfer_load_error(void);   /* the last xfer_load_data() hit a read error, not the end of the file */
 
 void xfer_progress_status(const char *message, int current, int total);
 void xfer_progress(const char *message);

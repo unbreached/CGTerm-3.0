@@ -816,6 +816,7 @@ int zmodem_recv(void) {
   int file_open = 0;
   int tries = 0;
   int empties = 0;   /* consecutive zero-length data subpackets */
+  int zfile_restarts = 0;   /* ZFILE repeated while a file was open */
   int ignored = 0;   /* well-formed but unexpected headers; bounded */
   int c;
 
@@ -890,6 +891,9 @@ int zmodem_recv(void) {
         /* our ZRPOS to the previous ZFILE was lost; start over */
         xfer_abort_file();
         file_open = 0;
+        if (++zfile_restarts > 32) {
+          goto fail;   /* a sender that only ever repeats ZFILE */
+        }
       }
       zm_parse_zfile(name, sizeof(name), &size);
       rxbytes = 0;

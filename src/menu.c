@@ -829,6 +829,11 @@ void menu_xfer_feed_byte(unsigned char b) {
   }
 }
 
+static char xfer_last_message[64] = "";
+
+/* The last status text a transfer protocol reported. */
+const char *menu_xfer_last_message(void) { return xfer_last_message; }
+
 void menu_update_xfer_progress(const char *message, int bytes, int total) {
   SDL_Rect r;
   char line[80];
@@ -856,7 +861,7 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
   {
     Uint32 elapsed = now - xfer_start_ticks;
     if (elapsed > 500 && bytes > 0) {
-      speed_bps = (int)((long)bytes * 1000 / elapsed);
+      speed_bps = (int)((long long)bytes * 1000 / elapsed);
     }
   }
 
@@ -902,7 +907,7 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
   SDL_FillRect(menu_surface, &r, inputbg);
 
   if (total > 0) {
-    size = (bar_w * bytes) / total;
+    size = (int)(((long long)bar_w * bytes) / total);
   } else {
     size = bytes % bar_w;
   }
@@ -916,7 +921,7 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
 
   /* Percentage text on the bar */
   if (total > 0) {
-    int pct = (int)((long)bytes * 100 / total);
+    int pct = (int)((long long)bytes * 100 / total);
     snprintf(line, sizeof(line), "%d%%", pct);
     font_draw_string_color(lx + bar_w / 2 - 15, 119, line, 0xff, 0xff, 0xff);
   }
@@ -1080,6 +1085,19 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
   font_draw_string_color(lx, menu_height - 54, "Esc ", 0xff, 0x40, 0x80);
   font_draw_string_color(lx + 40, menu_height - 54, "cancel transfer", 0x60, 0x80, 0xff);
 
+  /* What the protocol is doing right now (retries, timeouts, the reason
+   * for a failure), to the right of the hint. */
+  if (message && message[0]) {
+    snprintf(xfer_last_message, sizeof(xfer_last_message), "%s", message);
+  }
+  r.x = lx + 200; r.y = menu_height - 56; r.w = menu_width - lx - 200 - 10; r.h = 14;
+  SDL_FillRect(menu_surface, &r, bgcolor);
+  if (xfer_last_message[0]) {
+    char shown[40];
+    snprintf(shown, sizeof(shown), "%s", xfer_last_message);
+    font_draw_string_color(lx + 200, menu_height - 54, shown, 0xff, 0xdd, 0x44);
+  }
+
   menu_dirty = SDL_TRUE;
 }
 
@@ -1103,6 +1121,7 @@ void menu_draw_xfer_progress(const char *filename, int direction, int protocol) 
   snprintf(xfer_disp_protocol, sizeof(xfer_disp_protocol), "%s", proto[protocol]);
   xfer_anim_direction = direction;
   xfer_anim_frame = 0;
+  xfer_last_message[0] = 0;
 
   menu_cls();
   menu_draw_borderbox(7, 47, menu_width - 8, menu_height - 38);

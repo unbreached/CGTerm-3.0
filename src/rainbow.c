@@ -321,6 +321,7 @@ int rainbow_recv(void) {
   int blocklen;
   int retries = 0;
   int expected_block = 0;
+  int empty_blocks = 0;
   long advertised_size = 0;
   signed int c;
 
@@ -366,7 +367,12 @@ int rainbow_recv(void) {
           rainbow_fail("Rainbow: disconnected");
           return 0;
         }
-        if (t < 0) {
+        if (t < 0 || (unsigned char)t != RB_SOH) {
+          /* still no header: never acknowledge one that did not arrive */
+          if (++retries >= RB_MAX_RETRIES) {
+            rainbow_fail("Rainbow: start handshake failed");
+            return 0;
+          }
           continue;
         }
       }
@@ -466,6 +472,12 @@ int rainbow_recv(void) {
         return 0;
       }
       rainbow_recv_progress(expected_block, 0);
+      empty_blocks = 0;
+    } else if (++empty_blocks > 256) {
+      /* blocks without data forever: a peer holding the transfer open */
+      xfer_send_byte(RB_CAN);
+      rainbow_fail("Rainbow: no data from remote");
+      return 0;
     }
 
     xfer_send_byte(RB_ACK);
@@ -556,6 +568,11 @@ int rainbow_send(const char *filename) {
       rainbow_sent_bytes = xfer_file_size;
     }
     rainbow_send_status("Uploading...");
+  }
+  if (xfer_load_error()) {
+    /* a read error is not the end of the file: no EOT, the board discards it */
+    rainbow_send_status("Read error on the local file");
+    return 0;
   }
 
   return rainbow_send_eot();

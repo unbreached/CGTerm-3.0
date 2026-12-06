@@ -1206,8 +1206,11 @@ int di_write(ImageFile *imgfile, unsigned char *buffer, int len) {
 }
 
 
-void di_close(ImageFile *imgfile) {
+/* Returns 0, or -1 when a file opened for writing could not be completed
+ * and its directory entry was rolled back (disk full). */
+int di_close(ImageFile *imgfile) {
   unsigned char *p;
+  int failed = 0;
 
   if (imgfile->mode == 'w') {
     if (imgfile->bufptr == 0 && imgfile->ts.track == 0) {
@@ -1284,11 +1287,14 @@ void di_close(ImageFile *imgfile) {
       imgfile->rawdirentry->type = 0;
       imgfile->diskimage->blocksfree = blocks_free(imgfile->diskimage);
       imgfile->diskimage->modified = 1;
+      if (imgfile->diskimage->status < 20) set_status(imgfile->diskimage, 72, 0, 0);
+      failed = 1;
     }
     free(imgfile->buffer);
   }
   --(imgfile->diskimage->openfiles);
   free(imgfile);
+  return failed ? -1 : 0;
 }
 
 

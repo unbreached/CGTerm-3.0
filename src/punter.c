@@ -377,8 +377,21 @@ int punter_recv(void) {
     return(0);
   }
 
-  while (!xfer_cancel && punter_next_blocknum() < 0xff00 && nextblocksize >= 7) {
-    nextblocksize = punter_recv_block(nextblocksize, 1);
+  {
+    int empty_blocks = 0;
+    while (!xfer_cancel && punter_next_blocknum() < 0xff00 && nextblocksize >= 7) {
+      /* a block of header size carries no data; a board never sends a run of
+       * them, a peer holding the transfer open does */
+      if (nextblocksize == 7) {
+        if (++empty_blocks > 256) {
+          punter_fail("No data from remote");
+          return(0);
+        }
+      } else {
+        empty_blocks = 0;
+      }
+      nextblocksize = punter_recv_block(nextblocksize, 1);
+    }
   }
   if (xfer_cancel) {
     /* a cooperating peer can otherwise stream valid short blocks forever and
@@ -779,6 +792,10 @@ static int punter_send_internal(int send_presignal) {
     next_len = xfer_load_data(next_buf, remaining < PUNTER_BLOCK_DATA_MAX ? remaining : PUNTER_BLOCK_DATA_MAX);
     if (next_len <= 0) next_len = 0;
     next_total = next_len + 7;
+    if (xfer_load_error()) {
+      punter_fail("Read error on the local file");
+      return 0;
+    }
 
     /* First block: 7-byte header only, byte[4] = size of first real data block */
     if (next_len == 0) {
@@ -814,6 +831,12 @@ static int punter_send_internal(int send_presignal) {
         next_len = xfer_load_data(next_buf, remaining < PUNTER_BLOCK_DATA_MAX ? remaining : PUNTER_BLOCK_DATA_MAX);
         if (next_len <= 0) next_len = 0;
         next_total = next_len + 7;
+        if (xfer_load_error()) {
+          /* do not let a read error pass for the end of the file: the
+           * end marker is never sent and the board discards the upload */
+          punter_fail("Read error on the local file");
+          return 0;
+        }
       } else {
         next_len = 0;
         next_total = 0;
