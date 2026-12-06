@@ -98,11 +98,13 @@ Just unzip and run cgterm.exe.
 Native build under MSYS2 (MINGW64 shell):
 
     pacman -S mingw-w64-x86_64-gcc mingw-w64-x86_64-make \
-              mingw-w64-x86_64-SDL mingw-w64-x86_64-SDL_mixer
+              mingw-w64-x86_64-SDL mingw-w64-x86_64-pkg-config
     mingw32-make
 
 The Makefile detects MinGW/MSYS and selects the Windows code
-paths (winsock, SDL_mixer music) by itself.
+paths by itself. MSYS2 no longer packages SDL_mixer 1.2, so
+a native build has no tracker music unless you install
+SDL_mixer 1.2 yourself; the portable zip has music.
 
 To cross-compile from macOS/Linux:
 
