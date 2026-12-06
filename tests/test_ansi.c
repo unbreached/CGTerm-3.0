@@ -49,6 +49,7 @@ int macro_rec = 0, macro_play = 0, macro_len = 0, macro_ctr = 0, macro_maxlen = 
 unsigned char macrobuf_key[1], macrobuf_shift[1], macrobuf_ctrl[1], macrobuf_cbm[1];
 void clipboard_paste(void) {}
 void clipboard_paste_clear(void) {}
+int clipboard_get_line(char *out, int max) { (void)out; (void)max; return 0; }
 
 static int fails = 0, checks = 0;
 #define CHECK(cond, msg) do { checks++; if (cond) printf("  ok   %s\n", msg); else { printf("  FAIL %s  (line %d)\n", msg, __LINE__); fails++; } } while (0)
