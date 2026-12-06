@@ -1172,7 +1172,8 @@ static int zm_send_file_crc(void) {
  * buffer size) get a ZCRCW on every subpacket. */
 static int zm_send_data(unsigned long pos, const char *name) {
   unsigned long size = (unsigned long)xfer_file_size;
-  unsigned long framestart, lastrpos = 0;
+  unsigned long lastrpos = 0;
+  int synced = 0;   /* the receiver has acknowledged a position since the last (re)start */
   int errors = 0;
   int ignored = 0;   /* well-formed but unexpected headers; bounded */
   int c, n, want, frameend, blklen;
@@ -1189,7 +1190,6 @@ newframe:
     return 0;
   }
   zm_sbhdr_pos(ZDATA, pos);
-  framestart = pos;
 
   for (;;) {
     want = (size - pos) > (unsigned long)blklen ? blklen : (int)(size - pos);
@@ -1201,7 +1201,11 @@ newframe:
     }
     if (pos + (unsigned long)n >= size) {
       frameend = ZCRCE;
-    } else if (pos == framestart || !zm_can_stream || zm_rxbuflen > 0) {
+    } else if (!synced || !zm_can_stream || zm_rxbuflen > 0) {
+      /* One acknowledged subpacket after every start or resync proves the
+       * receiver is with us; from then on a receiver that can take it gets
+       * a stream. (This used to compare against the frame start, which the
+       * ACK path reset, so every 1 KB block waited for its own ACK.) */
       frameend = ZCRCW;
     } else {
       frameend = ZCRCG;
@@ -1220,6 +1224,7 @@ newframe:
         c = zm_gethdr(ZM_TIMEOUT_MS);
         if (c == ZACK) {
           if (zm_rxpos() == pos) {
+            synced = 1;
             break;
           }
           if (++ignored > ZM_RETRIES * 4) goto toomany;
@@ -1236,6 +1241,7 @@ newframe:
             goto toomany;
           }
           xfer_progress_status("No reply, resending...", (int)pos, (int)size);
+          synced = 0;
           pos -= (unsigned long)n;
           goto newframe;
         }
@@ -1324,6 +1330,7 @@ newframe:
   }
 
 resync:
+  synced = 0;
   /* The receiver wants data from zm_rxpos(). A request that doesn't move
    * forward means the link keeps corrupting the same spot; bound it. */
   if (zm_rxpos() > size) {

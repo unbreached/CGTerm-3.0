@@ -1,3 +1,6 @@
+#ifndef DISKIMAGE_H
+#define DISKIMAGE_H
+
 typedef enum imagetype {
   D64 = 1,
   D71,
@@ -115,3 +118,5 @@ int di_name_from_rawname(char *name, unsigned char *rawname);
 
 
 unsigned char *di_name_to_rawname(char *name);
+
+#endif

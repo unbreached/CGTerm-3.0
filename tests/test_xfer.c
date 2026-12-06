@@ -4,6 +4,8 @@
 #include <string.h>
 #include <SDL.h>
 #include <sys/stat.h>
+#include <unistd.h>
+#include "diskimage.h"
 #include "xfer.h"
 #include "xmodem.h"
 #include "punter.h"
@@ -19,6 +21,7 @@ void cfg_user_file(char *out, size_t sz, const char *name) { snprintf(out, sz, "
 void cfg_make_private(FILE *f) { (void)f; }
 char cfg_dldir[256] = "/tmp";
 char cfg_xferdir[256] = "/tmp";
+char *cfg_homedir = NULL;
 Focus kbd_focus;
 static char last_progress[80] = "";
 void menu_update_xfer_progress(const char *m, int a, int b) { (void)a; (void)b; if (m && m[0]) snprintf(last_progress, sizeof last_progress, "%s", m); }
@@ -490,6 +493,80 @@ int main(int argc, char **argv) { (void)argc; (void)argv;
   puts("[Rainbow download]");
   run_rainbow_recv("clean, 600 bytes of protocol-looking payload", 600, -1);
   run_rainbow_recv("block 1 corrupted once: rest of block must be drained", 600, 1);
+
+  puts("[Saving a finished download]");
+  {
+    char base[64], home[96], img[128], path[256], name[64];
+    static unsigned char big[254 * 700];
+    struct stat st;
+    DiskImage *di; ImageFile *f;
+    unsigned char raw[16];
+
+    snprintf(base, sizeof base, "/tmp/cgt-save-XXXXXX");
+    if (!mkdtemp(base)) { perror("mkdtemp"); return 2; }
+    snprintf(home, sizeof home, "%s/home", base); mkdir(home, 0700);
+    cfg_homedir = home;
+
+    snprintf(cfg_dldir, 256, "%s", base);
+    run_xmodem_recv("receive for a plain save", 1, 0, 0, 0, 0);
+    snprintf(name, sizeof name, "GAME.PRG");
+    rc = xfer_save_file(name);
+    snprintf(path, sizeof path, "%s/GAME.PRG", base);
+    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "saved under its name");
+    run_xmodem_recv("receive the same name again", 1, 0, 0, 0, 0);
+    snprintf(name, sizeof name, "GAME.PRG");
+    rc = xfer_save_file(name);
+    snprintf(path, sizeof path, "%s/GAME.1.PRG", base);
+    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "a second GAME.PRG becomes GAME.1.PRG, extension kept");
+
+    /* download folder that cannot exist: a path below a regular file */
+    snprintf(cfg_dldir, 256, "%s/GAME.PRG/sub", base);
+    run_xmodem_recv("receive with the download folder gone", 1, 0, 0, 0, 0);
+    snprintf(name, sizeof name, "LOST.PRG");
+    rc = xfer_save_file(name);
+    snprintf(path, sizeof path, "%s/LOST.PRG", home);
+    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "download folder missing: the file goes to the home folder, not lost");
+    CHECK(strstr(cfg_dldir, "/GAME.PRG/sub") != NULL, "and the configured path is left alone");
+
+    /* a full disk image */
+    snprintf(img, sizeof img, "%s/full.d64", base);
+    di = di_create_image(img, 174848);
+    memset(raw, 0xa0, 16); memcpy(raw, "FULL", 4);
+    if (di) { di_format(di, raw, (const unsigned char *)"01"); }
+    memset(raw, 0xa0, 16); memcpy(raw, "FILLER", 6);
+    f = di ? di_open(di, raw, T_PRG, "wb") : NULL;
+    if (f) { memset(big, 0x55, sizeof big); di_write(f, big, 254 * 663); di_close(f); }
+    CHECK(di != NULL && f != NULL && di->blocksfree == 1 && di_free_image(di) == 0, "test image with one block free");
+    snprintf(cfg_dldir, 256, "%s", img);
+    run_xmodem_recv("receive into a full image", 1, 0, 0, 0, 0);
+    snprintf(name, sizeof name, "TWOBLOCKS");
+    rc = xfer_save_file(name);
+    snprintf(path, sizeof path, "%s/TWOBLOCKS", base);
+    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "image full: the file is saved beside the image");
+    di = di_load_image(img);
+    CHECK(di != NULL && di->blocksfree == 1, "and the image is unchanged");
+    if (di) di_free_image(di);
+
+    /* a name that is already in the image */
+    snprintf(img, sizeof img, "%s/roomy.d64", base);
+    di = di_create_image(img, 174848);
+    memset(raw, 0xa0, 16); memcpy(raw, "ROOMY", 5);
+    if (di) { di_format(di, raw, (const unsigned char *)"02"); }
+    memset(raw, 0xa0, 16); memcpy(raw, "FILLER", 6);
+    f = di ? di_open(di, raw, T_PRG, "wb") : NULL;
+    if (f) { di_write(f, big, 300); di_close(f); }
+    if (di) di_free_image(di);
+    snprintf(cfg_dldir, 256, "%s", img);
+    run_xmodem_recv("receive a name the image already has", 1, 0, 0, 0, 0);
+    snprintf(name, sizeof name, "FILLER");
+    rc = xfer_save_file(name);
+    CHECK(rc == -1 && tempfile_matches(xfile, 299), "name exists in image: asks for another name, download kept");
+    xfer_discard_download();
+
+    snprintf(path, sizeof path, "rm -rf '%s'", base);
+    if (strncmp(base, "/tmp/cgt-save-", 14) == 0 && system(path) != 0) { /* leave it */ }
+    snprintf(cfg_dldir, 256, "/tmp");
+  }
 
   printf("\n%s (%d failures)\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", fails);
   return fails != 0;

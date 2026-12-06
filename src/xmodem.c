@@ -6,6 +6,7 @@
 #include "xfer.h"
 #include "crc.h"
 #include "timer.h"
+#include "net.h"
 
 #define XM_SOH 0x01
 #define XM_STX 0x02
@@ -78,11 +79,23 @@ void xmodem_fail(char *message) {
   xfer_progress(message);
   XMDBG("[XMODEM] FAIL: %s\n", message);
   /* drain until 1s of silence, but never spin forever on a live flood */
-  while (xfer_recv_byte(1000) >= 0 && !xfer_cancel) {
-    if (++drained > 4096) break;
+  /* Also after ESC: the block in flight (up to 1 KB) must not land on the
+   * terminal. net_receive_raw is used directly because the byte helpers
+   * give up at once when a cancel is pending. */
+  {
+    unsigned int quiet_since = timer_get_ticks();
+    while (timer_get_ticks() - quiet_since < 1000 && drained <= 4096) {
+      signed int c = net_receive_raw();
+      if (c == -2) break;
+      if (c >= 0) { drained++; quiet_since = timer_get_ticks(); }
+      else timer_delay(10);
+    }
   }
-  xm_send_byte_dbg(XM_CAN);
-  xm_send_byte_dbg(XM_CAN);
+  /* five, as C*Base itself sends: boards differ in how many they want */
+  {
+    int i;
+    for (i = 0; i < 5; i++) xm_send_byte_dbg(XM_CAN);
+  }
 }
 
 void xmodem_retry(char *message) {

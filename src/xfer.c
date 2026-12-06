@@ -164,6 +164,7 @@ int xfer_save_file(char *filename);
 void xfer_save_file_cb(char *filename);
 void xfer_check_kbd(void);
 static void xfer_fix_filename(char *filename);
+static int xfer_validate_filename(const char *filename);
 
 static void xfer_log_errno(const char *prefix, const char *path) {
   if (path && *path) {
@@ -412,6 +413,20 @@ static void multipunter_sanitize_filename(const char *src, char *dst, size_t dst
   if (!sawdot && !strchr(dst, '.') && multipunter_ext_from_type(filetype)[0] &&
       strlen(dst) + strlen(multipunter_ext_from_type(filetype)) + 1 < dstsz) {
     strcat(dst, multipunter_ext_from_type(filetype));
+  }
+
+  /* A batch cannot ask for another name, so a harmless one must not cost
+   * the file: "GAME..V2" becomes "GAME._V2", "CON" becomes "_CON". */
+  {
+    char *dd;
+    while ((dd = strstr(dst, "..")) != NULL) dd[1] = '_';
+  }
+  if (!xfer_validate_filename(dst) && strlen(dst) + 2 < dstsz) {
+    memmove(dst + 1, dst, strlen(dst) + 1);
+    dst[0] = '_';
+  }
+  if (!xfer_validate_filename(dst)) {
+    snprintf(dst, dstsz, "mpunter_%03d%s", fileno, multipunter_ext_from_type(filetype));
   }
 }
 
@@ -1226,6 +1241,51 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
 }
 
 /* Returns 1 when the file is in the image and the temp file is gone. */
+int xfer_save_file_in_dir(char *filename);
+static int xfer_validate_filename(const char *filename);
+
+/* A finished download must not be lost because the place it was meant for
+ * cannot take it (image full, image unwritable, folder gone). It is saved
+ * as an ordinary file in a folder that can, and the message says where.
+ *   where 0: the folder that holds the disk image in cfg_dldir
+ *   where 1: the home folder */
+static const char *xfer_fallback_note = NULL;
+static int xfer_in_fallback = 0;
+
+static int xfer_save_fallback(char *filename, int where, const char *note) {
+  char saved_dldir[256];
+  char name[256];
+  int rc;
+
+  if (xfer_in_fallback || cfg_homedir == NULL) {
+    return 0;
+  }
+  snprintf(saved_dldir, sizeof(saved_dldir), "%s", cfg_dldir);
+  if (where == 0) {
+    char *sep = strrchr(cfg_dldir, '/');
+#ifdef WINDOWS
+    char *bs = strrchr(cfg_dldir, '\\');
+    if (bs && (!sep || bs > sep)) sep = bs;
+#endif
+    if (sep && sep != cfg_dldir) {
+      *sep = 0;
+    } else {
+      snprintf(cfg_dldir, 256, "%s", cfg_homedir);
+    }
+  } else {
+    snprintf(cfg_dldir, 256, "%s", cfg_homedir);
+  }
+  snprintf(name, sizeof(name), "%s", filename);
+  xfer_fix_filename(name);
+  xfer_in_fallback = 1;
+  xfer_fallback_note = note;
+  rc = xfer_save_file_in_dir(name);
+  xfer_fallback_note = NULL;
+  xfer_in_fallback = 0;
+  snprintf(cfg_dldir, 256, "%s", saved_dldir);
+  return rc;
+}
+
 int xfer_save_file_in_image(char *filename) {
   FILE *from;
   DiskImage *di;
@@ -1237,6 +1297,7 @@ int xfer_save_file_in_image(char *filename) {
   FileType ftype = T_PRG;
   char cleanname[256];
   int ok = 0;
+  int full = 0;
 
   dbg("D64-SAVE: filename='%s' dldir='%s' bytes=%d\n", filename, cfg_dldir, xfer_saved_bytes);
   char *comma;
@@ -1264,6 +1325,7 @@ int xfer_save_file_in_image(char *filename) {
   }
 
   if ((di = di_load_image(cfg_dldir)) == NULL) {
+    if ((ok = xfer_save_fallback(filename, 0, "Couldn't open disk image")) != 0) return ok;
     menu_draw_message("Couldn't open disk image");
     menu_show();
     gfx_vbl();
@@ -1278,13 +1340,13 @@ int xfer_save_file_in_image(char *filename) {
         cfg_dldir, cleanname, ftype, xfer_saved_bytes, blocks_needed, di->blocksfree);
     if (blocks_needed > di->blocksfree) {
       char fullmsg[128];
-      snprintf(fullmsg, sizeof(fullmsg), "Disk full! Need %d blocks, %d free. Change path (J) and retry.",
+      snprintf(fullmsg, sizeof(fullmsg), "Disk full! Need %d blocks, %d free.",
                blocks_needed, di->blocksfree);
       di_free_image(di);
+      if ((ok = xfer_save_fallback(filename, 0, "Disk image full")) != 0) return ok;
       menu_draw_message(fullmsg);
       menu_show();
       gfx_vbl();
-      /* Don't remove temp file — user can change disk and retry save */
       return 0;
     }
   }
@@ -1301,11 +1363,32 @@ int xfer_save_file_in_image(char *filename) {
   di_rawname_from_name(rawname, cleanname);
 
   to = di_open(di, rawname, ftype, "wb");
+  if (to == NULL && di->status == 63 && xfer_batch_mode) {
+    /* A batch cannot ask for another name: number it. 16-character CBM
+     * names make collisions likely ("LONG GAME NAME 1" / "... 2"). */
+    int n;
+    for (n = 2; n <= 9 && to == NULL && di->status == 63; n++) {
+      char alt[20];
+      snprintf(alt, sizeof(alt), "%.14s.%d", cleanname, n);
+      di_rawname_from_name(rawname, alt);
+      to = di_open(di, rawname, ftype, "wb");
+      if (to != NULL) snprintf(cleanname, sizeof(cleanname), "%s", alt);
+    }
+  }
   if (to == NULL) {
     int st = di->status;
     fclose(from);
     di_free_image(di);
-    menu_draw_message(st == 63 ? "File exists in image! Use another name." : "Couldn't write file!");
+    if (st == 63 && !xfer_batch_mode) {
+      /* ask again instead of losing the download */
+      xfer_filename[0] = 0;
+      ui_inputcall(30, "Name exists in image. New name:", xfer_filename,
+                   &xfer_save_file_cb, FOCUS_REQUESTER);
+      ui_inputcall_on_cancel(&xfer_discard_download);
+      return -1;
+    }
+    if ((ok = xfer_save_fallback(filename, 0, "Couldn't write to disk image")) != 0) return ok;
+    menu_draw_message(st == 63 ? "File exists in image!" : "Couldn't write file!");
     menu_show();
     gfx_vbl();
     return 0;
@@ -1320,8 +1403,8 @@ int xfer_save_file_in_image(char *filename) {
       goto done;
     }
     if (di_write(to, filebuf, l) != l) {
-      menu_draw_message("Disk full! Change path (J) and retry.");
-      /* Don't remove temp file */
+      menu_draw_message("Disk full!");
+      full = 1;
       goto done;
     }
     bytesleft -= l;
@@ -1331,7 +1414,8 @@ int xfer_save_file_in_image(char *filename) {
   if (di_close(to) != 0) {
     /* the last block could not be allocated: the entry was rolled back */
     di_free_image(di);
-    menu_draw_message("Disk full! Change path (J) and retry.");
+    if ((ok = xfer_save_fallback(filename, 0, "Disk image full")) != 0) return ok;
+    menu_draw_message("Disk full!");
     menu_show();
     gfx_vbl();
     return 0;
@@ -1339,7 +1423,8 @@ int xfer_save_file_in_image(char *filename) {
   /* Only now is the data really on disk; a failed write-back keeps the
    * temp file so the user can retry with another image. */
   if (di_free_image(di) != 0) {
-    menu_draw_message("Could not write disk image! Download kept.");
+    if ((ok = xfer_save_fallback(filename, 0, "Could not write disk image")) != 0) return ok;
+    menu_draw_message("Could not write disk image!");
     menu_show();
     gfx_vbl();
     xfer_log_errno("Could not write disk image", cfg_dldir);
@@ -1364,6 +1449,7 @@ int xfer_save_file_in_image(char *filename) {
   fclose(from);
   di_close(to);   /* rolls back the incomplete entry and its blocks */
   di_free_image(di);
+  if (full && (ok = xfer_save_fallback(filename, 0, "Disk image full")) != 0) return ok;
   return ok;
 }
 
@@ -1375,29 +1461,21 @@ static int xfer_ensure_dldir(void) {
       return 1;  /* exists */
     }
     printf("Download path is not a directory: %s\n", cfg_dldir);
-    getcwd(cfg_dldir, 256);
-    printf("Using fallback: %s\n", cfg_dldir);
-    return 1;
+    return 0;
   }
 
   /* Directory doesn't exist — try to create it */
-  printf("Download directory does not exist: %s\n", cfg_dldir);
-  printf("Creating download directory...\n");
-
 #ifdef WINDOWS
   if (_mkdir(cfg_dldir) == 0) {
 #else
   if (mkdir(cfg_dldir, 0755) == 0) {
 #endif
-    printf("Created: %s\n", cfg_dldir);
+    printf("Created download directory: %s\n", cfg_dldir);
     return 1;
   }
 
   printf("Could not create %s: %s\n", cfg_dldir, strerror(errno));
-  /* Fall back to current directory */
-  getcwd(cfg_dldir, 256);
-  printf("Using fallback: %s\n", cfg_dldir);
-  return 1;
+  return 0;
 }
 
 /* Validate filename to prevent path traversal attacks */
@@ -1473,6 +1551,9 @@ int xfer_save_file_in_dir(char *filename) {
   char safe_filename[256];
 
   if (!xfer_ensure_dldir()) {
+    /* never drop the file into whatever the current directory happens to be */
+    int rc = xfer_save_fallback(filename, 1, "Download folder missing");
+    if (rc != 0) return rc;
     menu_draw_message("No download directory!");
     menu_show();
     gfx_vbl();
@@ -1528,8 +1609,13 @@ int xfer_save_file_in_dir(char *filename) {
       char altname[1100];
       int suffix;
       fclose(probe);
+      /* number goes before the extension ("GAME.1.PRG"), so the type and
+       * a disk image stay recognisable */
+      char *ext = strrchr(safe_filename, '.');
+      int stemlen = (int)strlen(name) - (ext && ext != safe_filename ? (int)strlen(ext) : 0);
       for (suffix = 1; suffix < 1000; suffix++) {
-        snprintf(altname, sizeof(altname), "%s.%d", name, suffix);
+        snprintf(altname, sizeof(altname), "%.*s.%d%s", stemlen, name, suffix,
+                 (ext && ext != safe_filename) ? ext : "");
         probe = fopen(altname, "rb");
         if (probe == NULL) {
           snprintf(name, sizeof(name), "%s", altname);
@@ -1548,7 +1634,13 @@ int xfer_save_file_in_dir(char *filename) {
   }
 
 #ifdef WINDOWS
-  to = fopen(name, "wb");
+  {
+    /* exclusive create, as on POSIX: never overwrite a file that appeared
+     * between the probe above and this open */
+    int fd = _open(name, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
+    to = (fd >= 0) ? _fdopen(fd, "wb") : NULL;
+    if (fd >= 0 && to == NULL) _close(fd);
+  }
 #else
   /* Exclusive create, no symlink following: the probe above and this open
    * are not atomic, so without O_EXCL a file or symlink planted in between
@@ -1560,10 +1652,12 @@ int xfer_save_file_in_dir(char *filename) {
   }
 #endif
   if (to == NULL) {
+    int rc;
     fclose(from);
+    xfer_log_errno("Could not open destination file", name);
+    if ((rc = xfer_save_fallback(filename, 1, "Couldn't write to download folder")) != 0) return rc;
     menu_draw_message("Couldn't write file!");
     menu_show();
-    xfer_log_errno("Could not open destination file", name);
     gfx_vbl();
     return 0;
   }
@@ -1590,9 +1684,16 @@ int xfer_save_file_in_dir(char *filename) {
   {
     char sum[96];
     xfer_summary_string(sum, sizeof(sum), xfer_saved_bytes, xfer_last_elapsed_ms);
-    snprintf(msgbuf, sizeof(msgbuf), "Saved %s (%s)", filename, sum);
+    /* the name it really got (a duplicate is numbered) */
+    const char *shown = name + strlen(cfg_dldir) + 1;
+    if (xfer_fallback_note) {
+      snprintf(msgbuf, sizeof(msgbuf), "%s: saved %.60s in %.200s", xfer_fallback_note, shown, cfg_dldir);
+    } else {
+      snprintf(msgbuf, sizeof(msgbuf), "Saved %.200s (%s)", shown, sum);
+    }
   }
-  xfer_log_result("recv", filename, xfer_saved_bytes, xfer_last_elapsed_ms, "ok");
+  xfer_log_result("recv", filename, xfer_saved_bytes, xfer_last_elapsed_ms,
+                  xfer_fallback_note ? "ok (fallback folder)" : "ok");
   menu_draw_message_timed(msgbuf, 5000);
   return 1;
 }
