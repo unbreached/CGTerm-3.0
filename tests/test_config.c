@@ -112,16 +112,39 @@ int main(void) {
   }
   clear_bookmarks();
   rc = cfg_readconfig(cfgpath);
-  CHECK(rc == 0 && cfg_numbookmarks > 0 && cfg_numbookmarks <= 60, "more bookmarks than the list holds does not break loading");
+  CHECK(rc == 0 && cfg_numbookmarks == 40, "more bookmarks than the list holds: the first 40 load");
+
+  puts("[files whose last line has no newline]");
+  write_cfg("columns = 40");                       /* as Notepad and TextEdit leave it */
+  CHECK(cfg_save_setting("zoom", "3") != 0, "a setting is added");
+  f = fopen(cfgpath, "r"); i = 0; text[0] = 0;
+  while (f && fgets(text, sizeof text, f)) { if (strcmp(text, "columns = 40\n") == 0) i |= 1; if (strcmp(text, "zoom = 3\n") == 0) i |= 2; }
+  if (f) fclose(f);
+  CHECK(i == 3, "on its own line, not glued to the last one");
+  {
+    char bmpath[512];
+    cfg_resolve_bookmarkfile(bmpath, sizeof bmpath);
+    f = fopen(bmpath, "w");
+    if (f) { fputs("bookmark = One, one.example.org, 23", f); fclose(f); }
+    clear_bookmarks();
+    cfg_append_bookmark("Two", "two.example.org", 6400, 0);
+    cfg_readconfig(bmpath);
+    remove(bmpath);
+  }
+  CHECK(has_bookmark("one.example.org", 23) && has_bookmark("two.example.org", 6400), "an added bookmark does not swallow the one before it");
+  chmod(cfgpath, 0600);
+  cfg_save_setting("zoom", "2");
+  CHECK(stat(cfgpath, &st) == 0 && (st.st_mode & 0777) == 0600, "a config the user made private stays private when rewritten");
 
   puts("[private files]");
   cfg_set_bookmark_note("bbs.example.org", 6400, "login=w:pass;s:secret;cr");
   cfg_user_file(text, sizeof text, "cgterm-notes");
   CHECK(strstr(cfg_get_bookmark_login("bbs.example.org", 6400), "s:secret") != NULL, "login script is stored and found again");
-  if (stat(text, &st) == 0) {
-    CHECK((st.st_mode & 077) == 0, "the notes file (auto-login passwords) is readable by the owner only");
-  } else {
-    printf("  note: notes file not at %s, permission check skipped\n", text);
+  CHECK(stat(text, &st) == 0 && (st.st_mode & 077) == 0, "the notes file (auto-login passwords) is readable by the owner only");
+  /* strip the final newline, then save a note for another board */
+  if (stat(text, &st) == 0 && st.st_size > 0 && truncate(text, st.st_size - 1) == 0) {
+    cfg_set_bookmark_note("other.example.org", 23, "hello");
+    CHECK(strcmp(cfg_get_bookmark_login("bbs.example.org", 6400), "w:pass;s:secret;cr") == 0, "a login script is not glued to the next board's section");
   }
   cfg_log_connection("bbs.example.org", 6400);
   {

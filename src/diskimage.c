@@ -2,6 +2,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "diskimage.h"
+#include "replace.h"
 
 
 typedef struct errormessage {
@@ -831,18 +832,12 @@ int di_sync(DiskImage *di) {
     return(-1);
   }
 
-  /* Replace the original with the fully-written temp. */
-#if defined(WINDOWS) || defined(__WIN32__)
-  remove(di->filename);   /* Windows rename() won't overwrite an existing file */
-#endif
-  if (rename(tmpname, di->filename) != 0) {
-    /* fallback for platforms/filesystems where rename can't overwrite */
-    remove(di->filename);
-    if (rename(tmpname, di->filename) != 0) {
-      remove(tmpname);
-      free(tmpname);
-      return(-1);   /* leave di->modified set so a later close can retry */
-    }
+  /* Replace the original with the fully-written temp. On failure the
+   * original image is still there; the temp file is dropped. */
+  if (file_replace(tmpname, di->filename) != 0) {
+    remove(tmpname);
+    free(tmpname);
+    return(-1);   /* leave di->modified set so a later close can retry */
   }
   di->modified = 0;
   free(tmpname);

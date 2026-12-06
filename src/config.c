@@ -10,8 +10,10 @@
 #include <windows.h>
 #else
 #include <unistd.h>
+#include <limits.h>
 #endif
 #include "config.h"
+#include "replace.h"
 #include "paths.h"
 #include "gfx.h"
 
@@ -818,15 +820,44 @@ static void cfg_get_config_path(char *out, size_t outsz) {
 /* Save a single setting to the config file.
  * If the key already exists, update it in place.
  * If not, append it at the end. */
+/* A config that is a symlink (a dotfiles checkout) is rewritten where it
+ * really lives, instead of being replaced by a regular file. */
+static void cfg_resolve_link(char *path, size_t size) {
+#if !defined(WINDOWS) && !defined(__WIN32__)
+  struct stat st;
+  char real[PATH_MAX];
+  if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode) && realpath(path, real) != NULL) {
+    snprintf(path, size, "%s", real);
+  }
+#else
+  (void)path; (void)size;
+#endif
+}
+
+/* Give the rewritten file the permissions of the one it replaces: a config
+ * the user made private (macros can hold passwords) must stay private. */
+static void cfg_copy_mode(const char *original, FILE *out) {
+#if !defined(WINDOWS) && !defined(__WIN32__)
+  struct stat st;
+  if (out != NULL && stat(original, &st) == 0) {
+    fchmod(fileno(out), st.st_mode & 0777);
+  }
+#else
+  (void)original; (void)out;
+#endif
+}
+
 int cfg_save_setting(const char *key, const char *value) {
   char fname[512];
   char tmpname[512];
   char linebuf[1024];
   FILE *in, *out;
   int found = 0;
+  int ends_nl = 1;
   int keylen = (int)strlen(key);
 
   cfg_get_config_path(fname, sizeof(fname));
+  cfg_resolve_link(fname, sizeof(fname));
   snprintf(tmpname, sizeof(tmpname), "%s.tmp", fname);
 
   in = fopen(fname, "r");
@@ -835,6 +866,7 @@ int cfg_save_setting(const char *key, const char *value) {
     if (in) fclose(in);   /* don't leak the input handle when temp open fails */
     return(0);
   }
+  cfg_copy_mode(fname, out);
 
   if (in) {
     while (fgets(linebuf, sizeof(linebuf), in)) {
@@ -848,15 +880,20 @@ int cfg_save_setting(const char *key, const char *value) {
           /* Found it — write updated value */
           fprintf(out, "%s = %s\n", key, value);
           found = 1;
+          ends_nl = 1;
           continue;
         }
       }
       fputs(linebuf, out);
+      if (linebuf[0]) ends_nl = (linebuf[strlen(linebuf) - 1] == '\n');
     }
     fclose(in);
   }
 
   if (!found) {
+    /* a last line without a newline (Notepad, TextEdit) must not be glued
+     * to the new setting */
+    if (!ends_nl) fputc('\n', out);
     fprintf(out, "%s = %s\n", key, value);
   }
   if (ferror(out) || fclose(out) != 0) {
@@ -865,13 +902,8 @@ int cfg_save_setting(const char *key, const char *value) {
     return(0);
   }
 
-  /* Replace original with temp. POSIX rename() replaces atomically, so the
-   * original is never missing; Windows needs the explicit remove first. */
-#if defined(WINDOWS) || defined(__WIN32__)
-  remove(fname);
-#endif
-  if (rename(tmpname, fname) != 0) {
-    remove(tmpname);   /* clean up the temp file if the replace failed */
+  if (file_replace(tmpname, fname) != 0) {
+    remove(tmpname);   /* the original is still in place */
     return(0);
   }
   return(1);
@@ -971,6 +1003,23 @@ void cfg_append_bookmark(const char *alias, const char *host, int port, int ansi
 
   cfg_resolve_bookmarkfile(resolved, sizeof(resolved));
 
+  /* a last line without a newline must not be glued to the new record */
+  {
+    int need_nl = 0;
+    FILE *rf = fopen(resolved, "rb");
+    if (rf != NULL) {
+      if (fseek(rf, -1L, SEEK_END) == 0) {
+        int last = fgetc(rf);
+        need_nl = (last != EOF && last != '\n');
+      }
+      fclose(rf);
+    }
+    if (need_nl && (bf = fopen(resolved, "a")) != NULL) {
+      fputc('\n', bf);
+      fclose(bf);
+    }
+  }
+
   if ((bf = fopen(resolved, "a")) != NULL) {
     if (ansi) {
       fprintf(bf, "bookmark = %s, %s, %d, ansi\n", safe_alias, host, port);
@@ -1043,6 +1092,7 @@ int cfg_migrate_bookmarks(const char *userconfig) {
     snprintf(tmpname, sizeof(tmpname), "%s.tmp", userconfig);
     if ((out = fopen(tmpname, "w")) != NULL) {
       int ok = 1;
+      cfg_copy_mode(userconfig, out);
       while (fgets(line, sizeof(line), in)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
@@ -1052,10 +1102,7 @@ int cfg_migrate_bookmarks(const char *userconfig) {
       if (fclose(out) != 0) ok = 0;
       fclose(in);
       if (ok) {
-#if defined(WINDOWS) || defined(__WIN32__)
-        remove(userconfig);   /* Windows rename() will not overwrite */
-#endif
-        if (rename(tmpname, userconfig) != 0) remove(tmpname);
+        if (file_replace(tmpname, userconfig) != 0) remove(tmpname);
       } else {
         remove(tmpname);
       }
@@ -1186,9 +1233,11 @@ int cfg_recvspeed_next(int ms) {
 /* Save/overwrite note for a given host:port */
 void cfg_set_bookmark_note(const char *host, int port, const char *note) {
   FILE *f, *tmp;
-  char key[256], line[256];
+  char key[256], line[2048];   /* as long as the reader's: a login script is one long line */
   char tmppath[520];
   int skipping = 0;
+  int line_start = 1;   /* this piece begins a physical line */
+  int ends_nl = 1;
 
   cfg_notes_path();
   snprintf(key, sizeof(key), "[%s:%d]", host, port);
@@ -1203,7 +1252,9 @@ void cfg_set_bookmark_note(const char *host, int port, const char *note) {
   if (f) {
     while (fgets(line, sizeof(line), f)) {
       int is_hdr = 0;
-      if (line[0] == '[') {
+      int piece_start = line_start;
+      line_start = (line[0] && line[strlen(line) - 1] == '\n');
+      if (piece_start && line[0] == '[') {
         int t = strlen(line);
         while (t > 0 && (line[t-1] == '\n' || line[t-1] == '\r')) t--;
         if (t > 0 && line[t-1] == ']') is_hdr = 1;  /* real "[host:port]" */
@@ -1218,12 +1269,17 @@ void cfg_set_bookmark_note(const char *host, int port, const char *note) {
           skipping = 0;
         }
         fprintf(tmp, "%s\n", line);
+        ends_nl = 1;
       } else if (!skipping) {
         fputs(line, tmp);
+        if (line[0]) ends_nl = (line[strlen(line) - 1] == '\n');
       }
     }
     fclose(f);
   }
+  /* never glue a new section onto a last line that has no newline: that
+   * turned "s:password" into "s:password[other.board:23]" */
+  if (!ends_nl) fputc('\n', tmp);
 
   /* Append new note, one leading space per line (see cfg_get_bookmark_note) */
   if (note && note[0]) {
@@ -1243,11 +1299,8 @@ void cfg_set_bookmark_note(const char *host, int port, const char *note) {
     remove(tmppath);
     return;
   }
-#ifdef WINDOWS
-  remove(notes_path);  /* Windows rename() fails if dest exists */
-#endif
-  if (rename(tmppath, notes_path) != 0) {
-    remove(tmppath);
+  if (file_replace(tmppath, notes_path) != 0) {
+    remove(tmppath);   /* the old notes file is still in place */
   }
 }
 
@@ -1266,6 +1319,51 @@ void cfg_log_connection(const char *host, int port) {
 
   now = time(NULL);
   tm_info = localtime(&now);
+
+  /* An auto-redial against a board that accepts and drops would add a line
+   * a second: the same board within a minute is one visit. */
+  {
+    static char last_host[256] = "";
+    static int last_port = 0;
+    static time_t last_time = 0;
+    if (last_port == port && strcmp(last_host, host) == 0 && now - last_time < 60) {
+      last_time = now;
+      return;
+    }
+    snprintf(last_host, sizeof(last_host), "%s", host);
+    last_port = port;
+    last_time = now;
+  }
+
+  /* Keep the file bounded: past 256 KB, keep the newest half. */
+  {
+    struct stat st;
+    if (stat(fname, &st) == 0 && st.st_size > 262144) {
+      FILE *in = fopen(fname, "rb");
+      char *buf = malloc(131072);
+      if (in != NULL && buf != NULL && fseek(in, -131072L, SEEK_END) == 0) {
+        size_t got = fread(buf, 1, 131072, in);
+        char *start = memchr(buf, '\n', got);
+        char tmpname[530];
+        FILE *out;
+        snprintf(tmpname, sizeof(tmpname), "%s.tmp", fname);
+        if (start != NULL && (out = fopen(tmpname, "wb")) != NULL) {
+          size_t keep = got - (size_t)(start + 1 - buf);
+          cfg_make_private(out);
+          int wrote = (fwrite(start + 1, 1, keep, out) == keep);
+          if (fclose(out) == 0 && wrote) {
+            fclose(in);
+            in = NULL;
+            if (file_replace(tmpname, fname) != 0) remove(tmpname);
+          } else {
+            remove(tmpname);
+          }
+        }
+      }
+      if (in != NULL) fclose(in);
+      free(buf);
+    }
+  }
 
   if (tm_info && (hf = fopen(fname, "a")) != NULL) {
     cfg_make_private(hf);
