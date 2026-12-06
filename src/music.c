@@ -1,7 +1,8 @@
 /*
  * music.c — XM/MOD/IT tracker music playback.
  * macOS/Linux: native libopenmpt + raw SDL audio.
- * Windows: SDL_mixer + libmikmod (bundled with the win32 zip).
+ * Windows release zip: SDL_mixer + libmikmod (bundled with the zip).
+ * Native MSYS2 build without SDL_mixer 1.2: the libopenmpt path below.
  */
 
 #include <stdio.h>
@@ -9,7 +10,7 @@
 #include <string.h>
 #include <math.h>
 
-#ifdef WINDOWS
+#if defined(WINDOWS) && defined(HAVE_SDL_MIXER)
 
 #include <SDL.h>
 #include <SDL_mixer.h>
@@ -159,7 +160,7 @@ void music_shutdown(void) {
   }
 }
 
-#else /* !WINDOWS — macOS/Linux: libopenmpt + raw SDL audio */
+#else /* macOS/Linux, and Windows without SDL_mixer: libopenmpt + raw SDL audio */
 
 #define USE_SIMPLE_AUDIO
 

@@ -27,16 +27,19 @@ ifneq (,$(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S)))
   WINDOWS_BUILD := 1
   EXESUFFIX := .exe
   SOCKETLIBS := -lws2_32
-  # music.c's Windows build plays through SDL_mixer 1.2, not libopenmpt.
-  # MSYS2 no longer packages SDL_mixer 1.2 (December 2026), so it is used
-  # when found and the build is silent (no tracker music) otherwise. The
-  # released zip is cross-compiled with its own SDL_mixer and has music.
+  # Music: SDL_mixer 1.2 when it is installed (what the released zip is
+  # cross-compiled with), else libopenmpt as on macOS and Linux. MSYS2 no
+  # longer packages SDL_mixer 1.2 (December 2026).
   ifneq ($(shell pkg-config --exists SDL_mixer 2>/dev/null && echo yes),)
     PLATFORM_CFLAGS := -DWINDOWS -DHAVE_SDL_MIXER
     OPENMPT_LIBS := -lSDL_mixer
   else
     PLATFORM_CFLAGS := -DWINDOWS
-    OPENMPT_LIBS :=
+    OPENMPT_CFLAGS := $(shell pkg-config --cflags libopenmpt 2>/dev/null)
+    OPENMPT_LIBS := $(shell pkg-config --libs libopenmpt 2>/dev/null)
+    ifeq ($(OPENMPT_LIBS),)
+      OPENMPT_LIBS := -lopenmpt
+    endif
   endif
 else
   WINDOWS_BUILD := 0
