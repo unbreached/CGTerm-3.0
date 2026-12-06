@@ -6,6 +6,7 @@ void ui_menukey(SDL_keysym *keysym);
 void ui_inputkey(SDL_keysym *keysym);
 void ui_xferkey(SDL_keysym *keysym);
 void ui_requestkey(SDL_keysym *keysym);
+void ui_show_start_screen(void);
 void ui_bookmarkkey(SDL_keysym *keysym);
 void ui_selectdirkey(SDL_keysym *keysym);
 int ui_get_bookmark_cursor(void);

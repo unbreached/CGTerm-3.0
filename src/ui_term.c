@@ -158,10 +158,13 @@ static int fs_in_image(FileSelector *fs) {
 
 /* the [ SELECT THIS PATH ] / <- Back / [ Go to Home ] lines */
 static int fs_is_pseudo(DirEntry *de) {
-  return de == NULL || de->name == NULL ||
-         strcmp(de->name, FS_SELECT_ENTRY) == 0 ||
-         strcmp(de->name, FS_BACK_ENTRY) == 0 ||
-         strcmp(de->name, FS_HOME_ENTRY) == 0;
+  return de == NULL || de->name == NULL || de->pseudo;
+}
+
+/* Is this the navigation line `which`? Decided by the flag dir.c sets, so
+ * a real file that happens to be called "<- Back" stays an ordinary file. */
+static int fs_is_nav(DirEntry *de, const char *which) {
+  return de != NULL && de->pseudo && de->name != NULL && strcmp(de->name, which) == 0;
 }
 
 /* Show a question and block until a key is pressed: 1 for Y, 0 otherwise.
@@ -176,7 +179,11 @@ static int fs_confirm(const char *question) {
     while (SDL_PollEvent(&ev)) {
       if (ev.type == SDL_QUIT) exit(0);
       if (ev.type == SDL_KEYDOWN) {
-        return ev.key.keysym.sym == SDLK_y;
+        /* only a real answer counts: Shift (on the way to a capital Y) or
+         * whatever was being typed must not answer "no" */
+        SDLKey k = ev.key.keysym.sym;
+        if (k == SDLK_y) return 1;
+        if (k == SDLK_n || k == SDLK_ESCAPE || k == SDLK_RETURN) return 0;
       }
     }
     SDL_Delay(20);
@@ -564,6 +571,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
   case SDLK_ESCAPE:
     menu_hide();
     kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
     break;
 
   case SDLK_DELETE:
@@ -578,9 +586,9 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     if (select_mode == SEL_MULTIFILE) {
       if (fsel->selectedfile->type == T_DIR) {
 	/* Enter directory. "." means go up */
-	if (fsel->selectedfile->name && strcmp(fsel->selectedfile->name, FS_BACK_ENTRY) == 0) {
+	if (fs_is_nav(fsel->selectedfile, FS_BACK_ENTRY)) {
 	  cfg_change_dir(fsel->path, "..");
-	} else if (fsel->selectedfile->name && strcmp(fsel->selectedfile->name, FS_HOME_ENTRY) == 0) {
+	} else if (fs_is_nav(fsel->selectedfile, FS_HOME_ENTRY)) {
 	  const char *homedir = NULL;
 #ifdef WINDOWS
 	  /* Try USERPROFILE first, then HOMEDRIVE+HOMEPATH */
@@ -616,9 +624,9 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     } else {
       /* SEL_DIR and SEL_FILE: space enters directories */
       if (fsel->selectedfile->type == T_DIR) {
-	if (fsel->selectedfile->name && strcmp(fsel->selectedfile->name, FS_BACK_ENTRY) == 0) {
+	if (fs_is_nav(fsel->selectedfile, FS_BACK_ENTRY)) {
 	  cfg_change_dir(fsel->path, "..");
-	} else if (fsel->selectedfile->name && strcmp(fsel->selectedfile->name, FS_HOME_ENTRY) == 0) {
+	} else if (fs_is_nav(fsel->selectedfile, FS_HOME_ENTRY)) {
 	  const char *homedir = NULL;
 #ifdef WINDOWS
 	  /* Try USERPROFILE first, then HOMEDRIVE+HOMEPATH */
@@ -667,22 +675,20 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     }
 
     /* FS_BACK_ENTRY always goes up */
-    if (fsel->selectedfile->name && strcmp(fsel->selectedfile->name, FS_BACK_ENTRY) == 0) {
+    if (fs_is_nav(fsel->selectedfile, FS_BACK_ENTRY)) {
       cfg_change_dir(fsel->path, "..");
       fs_read_dir(fsel, fsel->path);
       fs_draw(fsel);
       break;
     }
     /* FS_SELECT_ENTRY entry — select current directory or image */
-    if (fsel->selectedfile->name &&
-        strcmp(fsel->selectedfile->name, FS_SELECT_ENTRY) == 0) {
+    if (fs_is_nav(fsel->selectedfile, FS_SELECT_ENTRY)) {
       menu_hide();
       kbd_focus = select_focus;
       select_done_call(fsel);
       fs_free(fsel);
     /* FS_HOME_ENTRY entry — navigate to home directory */
-    } else if (fsel->selectedfile->name &&
-               strcmp(fsel->selectedfile->name, FS_HOME_ENTRY) == 0) {
+    } else if (fs_is_nav(fsel->selectedfile, FS_HOME_ENTRY)) {
       const char *homedir = NULL;
 #ifdef WINDOWS
       /* Try USERPROFILE first, then HOMEDRIVE+HOMEPATH */
@@ -811,15 +817,22 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     break;
 
   case SDLK_d:
-    /* Delete selected file or directory */
-    if (fsel->selectedfile == NULL)
-      fsel->selectedfile = dir_find(fsel->dir, fsel->current + fsel->offset);
+    /* Delete the highlighted file or directory. Always the highlighted
+     * row: selectedfile can still point at a row tagged earlier, and that
+     * one used to be deleted instead. */
+    fsel->selectedfile = dir_find(fsel->dir, fsel->current + fsel->offset);
     if (fsel->selectedfile && fsel->selectedfile->name) {
       /* Don't delete special entries */
-      if (strcmp(fsel->selectedfile->name, FS_SELECT_ENTRY) == 0 ||
-          strcmp(fsel->selectedfile->name, FS_BACK_ENTRY) == 0 ||
-          strcmp(fsel->selectedfile->name, FS_HOME_ENTRY) == 0) {
+      if (fsel->selectedfile->pseudo) {
         break;
+      }
+      {
+        char q[96];
+        snprintf(q, sizeof(q), "Delete \"%.40s\"? (Y/N)", fsel->selectedfile->name);
+        if (!fs_confirm(q)) {
+          fs_redraw();
+          break;
+        }
       }
       {
         char fullpath[512];
@@ -871,13 +884,10 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     break;
 
   case SDLK_r:
-    /* Rename selected file */
-    if (fsel->selectedfile == NULL)
-      fsel->selectedfile = dir_find(fsel->dir, fsel->current + fsel->offset);
+    /* Rename the highlighted file (never a row tagged earlier) */
+    fsel->selectedfile = dir_find(fsel->dir, fsel->current + fsel->offset);
     if (fsel->selectedfile && fsel->selectedfile->name) {
-      if (strcmp(fsel->selectedfile->name, FS_SELECT_ENTRY) == 0 ||
-          strcmp(fsel->selectedfile->name, FS_BACK_ENTRY) == 0 ||
-          strcmp(fsel->selectedfile->name, FS_HOME_ENTRY) == 0) {
+      if (fsel->selectedfile->pseudo) {
         break;
       }
       /* Store the old name and ask for new name */
@@ -1516,6 +1526,7 @@ static void ui_history(void) {
   if (sel < 0) {
     menu_hide();
     kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
     return;
   }
   if (net_connected()) {
@@ -1712,6 +1723,7 @@ void ui_metakey(SDL_keysym *keysym) {
       default:
         menu_hide();
         kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
         break;
       }
     }
@@ -1855,6 +1867,7 @@ void ui_xferkey(SDL_keysym *keysym) {
   case SDLK_ESCAPE:
     menu_hide();
     kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
     break;
 
   case SDLK_1:

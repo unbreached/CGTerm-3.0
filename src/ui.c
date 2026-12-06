@@ -247,6 +247,22 @@ void ui_connect(char *host) {
 }
 
 
+/* Back at the terminal while offline: bring the start screen back, so the
+ * window is not left black with no hint after a menu or message closes. */
+void ui_show_start_screen(void) {
+  if (net_connected()) {
+    return;
+  }
+  if (!gfx_show_startup_art()) {
+    char bgpath[1024];
+    path_build_asset(bgpath, sizeof(bgpath), cfg_termmode == 1 ? "background_80.bmp" : "background_40.bmp");
+    if (cfg_file_exists(bgpath)) {
+      gfx_vbl();
+      gfx_show_background(bgpath);
+    }
+  }
+}
+
 void ui_menukey(SDL_keysym *keysym) {
   /* Check unicode for ? (help) — works on any keyboard layout */
   if (keysym->unicode == '?') {
@@ -260,17 +276,7 @@ void ui_menukey(SDL_keysym *keysym) {
   case SDLK_ESCAPE:
     menu_hide();
     kbd_focus = FOCUS_TERM;
-    /* Re-show background if not connected */
-    if (!net_connected() && gfx_show_startup_art()) {
-      /* the animated logo is back */
-    } else if (!net_connected()) {
-      char bgpath[1024];
-      path_build_asset(bgpath, sizeof(bgpath), cfg_termmode == 1 ? "background_80.bmp" : "background_40.bmp");
-      if (cfg_file_exists(bgpath)) {
-        gfx_vbl();
-        gfx_show_background(bgpath);
-      }
-    }
+    ui_show_start_screen();
     break;
 
   /* Valid menu keys — hide menu and handle */
@@ -298,13 +304,17 @@ void ui_menukey(SDL_keysym *keysym) {
 void ui_requestkey(SDL_keysym *keysym) {
   switch (keysym->sym) {
 
-  case SDLK_RETURN:
-  case SDLK_ESCAPE:
-    menu_hide();
-    kbd_focus = FOCUS_TERM;
-    break;
+  case SDLK_NUMLOCK: case SDLK_CAPSLOCK: case SDLK_SCROLLOCK:
+  case SDLK_RSHIFT: case SDLK_LSHIFT: case SDLK_RCTRL: case SDLK_LCTRL:
+  case SDLK_RALT: case SDLK_LALT: case SDLK_RMETA: case SDLK_LMETA:
+  case SDLK_LSUPER: case SDLK_RSUPER: case SDLK_MODE: case SDLK_COMPOSE:
+    break;   /* a modifier on its own is not "a key" */
 
   default:
+    /* the boxes say "Press any key": any key it is */
+    menu_hide();
+    kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
     break;
   }
 }
@@ -462,6 +472,7 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
     bm_input[0] = 0;
     menu_hide();
     kbd_focus = FOCUS_TERM;
+    ui_show_start_screen();
     break;
 
   case SDLK_UP:
@@ -527,14 +538,19 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
       int bm_mode = 0;
       if (menu_edit_bookmark(nm, sizeof(nm), ht, sizeof(ht), pt, sizeof(pt), &bm_mode)) {
         int port = atoi(pt);
-        if (port <= 0 || port > 65535) port = 6400;
         bm_sanitize_fields(nm, sizeof(nm), ht, sizeof(ht));
-        if (nm[0] && ht[0] && cfg_numbookmarks < 40) {
-          if (addhost(cfg_numbookmarks, nm, ht, port)) {
-            cfg_bookmark_termmode[cfg_numbookmarks] = bm_mode;
-            ++cfg_numbookmarks;
-            cfg_save_bookmark(nm, ht, port);
-          }
+        /* say why nothing was added instead of dropping the entry */
+        if (!nm[0] || !ht[0]) {
+          menu_draw_message_timed("Not added: name and host are required", 2500);
+        } else if (port <= 0 || port > 65535) {
+          menu_draw_message_timed("Not added: port must be 1-65535", 2500);
+        } else if (cfg_numbookmarks >= 40) {
+          menu_draw_message_timed("Not added: the bookmark list is full (40)", 2500);
+        } else if (addhost(cfg_numbookmarks, nm, ht, port)) {
+          cfg_bookmark_termmode[cfg_numbookmarks] = bm_mode;
+          ++cfg_numbookmarks;
+          /* the mode chosen in the editor, not the mode the terminal is in */
+          cfg_append_bookmark(nm, ht, port, bm_mode == 1);
         }
       }
       menu_draw_bookmarks_sel(bm_cursor);
@@ -552,14 +568,29 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
       snprintf(pt, sizeof(pt), "%d", cfg_bookmark_port[bm_cursor]);
       if (menu_edit_bookmark(nm, sizeof(nm), ht, sizeof(ht), pt, sizeof(pt), &bm_mode)) {
         int port = atoi(pt);
-        if (port <= 0 || port > 65535) port = 6400;
+        int old_port = cfg_bookmark_port[bm_cursor];
         bm_sanitize_fields(nm, sizeof(nm), ht, sizeof(ht));
         /* replace the strings only once the new ones exist, so an
          * allocation failure can't leave a NULL slot for bm_rewrite_all() */
         char *old_alias = cfg_bookmark_alias[bm_cursor];
         char *old_host = cfg_bookmark_host[bm_cursor];
-        if (addhost(bm_cursor, nm, ht, port)) {
+        if (!nm[0] || !ht[0]) {
+          /* an empty field wrote a line that reloads as a different board */
+          menu_draw_message_timed("Not changed: name and host are required", 2500);
+        } else if (port <= 0 || port > 65535) {
+          menu_draw_message_timed("Not changed: port must be 1-65535", 2500);
+        } else if (addhost(bm_cursor, nm, ht, port)) {
           cfg_bookmark_termmode[bm_cursor] = bm_mode;
+          /* notes and the login script are filed under host:port; take them
+           * along when either changes, or they are orphaned */
+          if (port != old_port || strcmp(old_host, cfg_bookmark_host[bm_cursor]) != 0) {
+            char *note = strdup(cfg_get_bookmark_note(old_host, old_port));
+            if (note != NULL && note[0]) {
+              cfg_set_bookmark_note(cfg_bookmark_host[bm_cursor], port, note);
+              cfg_set_bookmark_note(old_host, old_port, "");
+            }
+            free(note);
+          }
           free(old_alias);
           free(old_host);
           bm_rewrite_all();
@@ -607,8 +638,9 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
                 if (bm_cursor >= cfg_numbookmarks && cfg_numbookmarks > 0)
                   bm_cursor = cfg_numbookmarks - 1;
                 answered = 1;
-              } else {
-                answered = 1;  /* any other key = cancel */
+              } else if (cev.key.keysym.sym == SDLK_n || cev.key.keysym.sym == SDLK_ESCAPE ||
+                         cev.key.keysym.sym == SDLK_RETURN) {
+                answered = 1;  /* a real "no"; modifiers and stray keys are ignored */
               }
             }
           }

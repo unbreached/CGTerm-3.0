@@ -7,6 +7,7 @@
 #include "gfx.h"
 #include "keyboard.h"
 #include "menu.h"
+#include "clipboard.h"
 #include <dirent.h>
 
 
@@ -2004,6 +2005,11 @@ void menu_draw_message(const char *message) {
 /* Keyboard layout selector and test mode */
 /* Blocking bookmark editor — shows all 3 fields, Tab to switch, Enter to save.
  * Returns 1 if saved, 0 if cancelled. */
+/* Ctrl+V or Cmd+V in one of the menu's own text editors. */
+static int menu_is_paste_key(const SDL_Event *ev) {
+  return (ev->key.keysym.mod & (KMOD_CTRL | KMOD_META)) && ev->key.keysym.sym == SDLK_v;
+}
+
 int menu_edit_bookmark(char *name, int namesz, char *host, int hostsz, char *port, int portsz, int *mode) {
   SDL_Event ev;
   int field = 0;  /* 0=name, 1=host, 2=port, 3=mode */
@@ -2149,6 +2155,23 @@ int menu_edit_bookmark(char *name, int namesz, char *host, int hostsz, char *por
         bm_default_key:
           {
             int uc = ev.key.keysym.unicode;
+            if (menu_is_paste_key(&ev)) {
+              /* Ctrl+V / Cmd+V: the first line of the clipboard */
+              char clip[256];
+              int ci, cn = clipboard_get_line(clip, sizeof(clip));
+              for (ci = 0; ci < cn; ci++) {
+                int l = (int)strlen(bufs[field]);
+                if (l >= maxlen[field]) break;
+                memmove(bufs[field] + cursor[field] + 1, bufs[field] + cursor[field],
+                        l - cursor[field] + 1);
+                bufs[field][cursor[field]] = clip[ci];
+                cursor[field]++;
+              }
+              break;
+            }
+            if (ev.key.keysym.mod & (KMOD_CTRL | KMOD_META)) {
+              break;   /* a shortcut, not a character */
+            }
             /* Fallback: if unicode is missing or out of range, try sym */
             if ((uc < 32 || uc >= 127) && ev.key.keysym.sym >= 32 && ev.key.keysym.sym < 127)
               uc = ev.key.keysym.sym;
@@ -2793,6 +2816,21 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
           default:
             {
               int uc = ev.key.keysym.unicode;
+              if (menu_is_paste_key(&ev)) {
+                char clip[256];
+                int ci, cn = clipboard_get_line(clip, sizeof(clip));
+                for (ci = 0; ci < cn && editlen < (int)sizeof(editbuf) - 2; ci++) {
+                  memmove(editbuf + editpos + 1, editbuf + editpos, editlen - editpos);
+                  editbuf[editpos] = clip[ci];
+                  editpos++;
+                  editlen++;
+                  editbuf[editlen] = 0;
+                }
+                break;
+              }
+              if (ev.key.keysym.mod & (KMOD_CTRL | KMOD_META)) {
+                break;   /* a shortcut, not a character */
+              }
               if ((uc < 32 || uc >= 127) && ev.key.keysym.sym >= 32 && ev.key.keysym.sym < 127)
                 uc = ev.key.keysym.sym;
               if (uc >= 32 && uc < 127 && editlen < (int)sizeof(editbuf) - 2) {
@@ -2943,6 +2981,21 @@ int menu_macros(void) {
           break;
         default: {
           int uc = ev.key.keysym.unicode;
+          if (menu_is_paste_key(&ev)) {
+            char clip[256];
+            int ci, cn = clipboard_get_line(clip, sizeof(clip));
+            for (ci = 0; ci < cn && editlen < (int)sizeof(editbuf) - 2; ci++) {
+              memmove(editbuf + editpos + 1, editbuf + editpos, editlen - editpos);
+              editbuf[editpos] = clip[ci];
+              editpos++;
+              editlen++;
+              editbuf[editlen] = 0;
+            }
+            break;
+          }
+          if (ev.key.keysym.mod & (KMOD_CTRL | KMOD_META)) {
+            break;   /* a shortcut, not a character */
+          }
           if ((uc < 32 || uc >= 127) && ev.key.keysym.sym >= 32 && ev.key.keysym.sym < 127)
             uc = ev.key.keysym.sym;
           if (uc >= 32 && uc < 127 && editlen < (int)sizeof(editbuf) - 2) {

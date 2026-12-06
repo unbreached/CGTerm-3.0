@@ -11,6 +11,7 @@ typedef struct direntry {
   int sector;
   int tagged;
   long mtime;
+  int pseudo;   /* a navigation line made by dir.c (select / back / home), not a real name */
 } DirEntry;
 
 typedef struct dir {

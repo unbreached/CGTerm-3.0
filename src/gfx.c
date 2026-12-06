@@ -460,6 +460,9 @@ void gfx_setfont(int f) {
 
 
 void gfx_toggle_font(void) {
+  if (font > 1) {
+    return;   /* ANSI font: there is no upper/lower pair, and font 3 does not exist */
+  }
   font ^= 1;
   memset(dirty, SDL_TRUE, sizeof(dirty));
   cfg_save_setting("case", font ? "lower" : "upper");
@@ -1086,6 +1089,13 @@ void gfx_set_columns(int cols) {
 
   if (cols != 40 && cols != 80) return;
   if (cols == cfg_columns) return;
+
+  /* Take the cursor off the screen and home it while the old width is
+   * still in force: restoring the cell under a cursor at column 60 with
+   * the new 40-column stride wrote past the screen buffers. */
+  resetcursor();
+  gfx_cursx = 0;
+  gfx_cursy = 0;
 
   /* Compute the new geometry first; nothing is persisted until the video
    * mode switch has succeeded, otherwise a failed SDL_SetVideoMode left

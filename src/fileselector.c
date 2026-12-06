@@ -108,7 +108,7 @@ signed int fs_read_dir(FileSelector *fs, const char *path) {
 
 /* 0=file, 1=dir, 2=disk image, 3=special */
 static int fs_entry_type(DirEntry *de) {
-  if (de->name && (de->name[0] == '<' || de->name[0] == '[')) return 3;
+  if (de->pseudo) return 3;
   if (de->type == T_DIR) {
     /* Check if it's a disk image (.d64/.d71/.d81) shown as dir */
     if (path_is_disk_image(de->name)) {

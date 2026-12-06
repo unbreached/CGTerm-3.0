@@ -79,11 +79,12 @@ Dir *dir_read_image(DiskImage *di) {
   /* Add "[ Use this image ]" to select the disk image as target */
   {
     DirEntry *use_entry;
-    if ((use_entry = malloc(sizeof(*use_entry))) != NULL) {
+    if ((use_entry = calloc(1, sizeof(*use_entry))) != NULL) {
       use_entry->prev = NULL;
       use_entry->next = NULL;
       if ((use_entry->name = malloc(24))) {
         strcpy(use_entry->name, FS_SELECT_ENTRY);
+        use_entry->pseudo = 1;
       }
       memset(use_entry->rawname, 0xa0, 16);
       use_entry->type = T_SEQ;
@@ -103,12 +104,13 @@ Dir *dir_read_image(DiskImage *di) {
   /* Add <- Back (go back) */
   {
     DirEntry *back_entry;
-    if ((back_entry = malloc(sizeof(*back_entry))) != NULL) {
+    if ((back_entry = calloc(1, sizeof(*back_entry))) != NULL) {
       back_entry->prev = entry;
       back_entry->next = NULL;
       if (entry) entry->next = back_entry;
       if ((back_entry->name = malloc(8))) {
         strcpy(back_entry->name, "<- Back");
+        back_entry->pseudo = 1;
       }
       memset(back_entry->rawname, 0xa0, 16);
       back_entry->rawname[0] = '.';
@@ -134,13 +136,13 @@ Dir *dir_read_image(DiskImage *di) {
     for (offset = -2; offset < 254; offset += 32) {
       if (buffer[offset+2]) {
 	//if (dir->numentries) {
-	if ((entry->next = malloc(sizeof(*(entry->next)))) == NULL) {
+	if ((entry->next = calloc(1, sizeof(*(entry->next)))) == NULL) {
 	  goto ReadDirDone;
 	}
 	entry->next->prev = entry;
 	entry = entry->next;
 	  /*} else {
-	  if ((dir->firstentry = malloc(sizeof(*(dir->firstentry)))) == NULL) {
+	  if ((dir->firstentry = calloc(1, sizeof(*(dir->firstentry)))) == NULL) {
 	    goto ReadDirDone;
 	  }
 	  entry = dir->firstentry;
@@ -150,6 +152,10 @@ Dir *dir_read_image(DiskImage *di) {
 	entry->name = make_name(buffer + (offset + 5));   /* offset may be -2: keep the index in bounds */
 	memcpy(entry->rawname, buffer + (offset + 5), 16);
 	entry->type = buffer[offset + 2] & 7;
+	/* T_DIR means "host folder" to the file selector, which would then
+	 * change into a path named by the image entry ("/etc", "~"). An entry
+	 * inside an image is never a host folder. */
+	if (entry->type == T_DIR) entry->type = T_CBM;
 	entry->closed = buffer[offset + 2] & 0x80;
 	entry->locked = buffer[offset + 2] & 0x40;
 	entry->track = buffer[offset + 3];
@@ -228,11 +234,12 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
   /* Add "[ Use this folder ]" as first entry */
   {
     DirEntry *use_entry;
-    if ((use_entry = malloc(sizeof(*use_entry))) != NULL) {
+    if ((use_entry = calloc(1, sizeof(*use_entry))) != NULL) {
       use_entry->prev = NULL;
       use_entry->next = NULL;
       if ((use_entry->name = malloc(24))) {
         strcpy(use_entry->name, FS_SELECT_ENTRY);
+        use_entry->pseudo = 1;
       }
       memset(use_entry->rawname, 0xa0, 16);
       use_entry->type = T_SEQ;  /* special type — not DIR, not PRG */
@@ -252,13 +259,14 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
   /* Add "." entry for going back */
   if (dir->firstentry) {
     DirEntry *dotdot;
-    if ((dotdot = malloc(sizeof(*dotdot))) != NULL) {
+    if ((dotdot = calloc(1, sizeof(*dotdot))) != NULL) {
       dotdot->prev = entry;
       dotdot->next = NULL;
       entry->next = dotdot;
       entry = dotdot;
       if ((dotdot->name = malloc(8))) {
         strcpy(dotdot->name, "<- Back");
+        dotdot->pseudo = 1;
       }
       memset(dotdot->rawname, 0xa0, 16);
       dotdot->rawname[0] = '.';
@@ -296,7 +304,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
     /* Only add if we have a valid home directory and we're not already there */
     if (homedir && strlen(homedir) > 0 && strcmp(path, homedir) != 0) {
       DirEntry *home_entry;
-      if ((home_entry = malloc(sizeof(*home_entry))) != NULL) {
+      if ((home_entry = calloc(1, sizeof(*home_entry))) != NULL) {
         home_entry->prev = entry;
         home_entry->next = NULL;
         if (entry) {
@@ -307,6 +315,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
         entry = home_entry;
         if ((home_entry->name = malloc(16))) {
           strcpy(home_entry->name, FS_HOME_ENTRY);
+        home_entry->pseudo = 1;
         }
         memset(home_entry->rawname, 0xa0, 16);
         home_entry->rawname[0] = 'H';
@@ -339,7 +348,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
         /* Skip if this is already the current drive */
         if (path[0] && ((path[0] == 'A' + d) || (path[0] == 'a' + d)) && path[1] == ':')
           continue;
-        de = malloc(sizeof(*de));
+        de = calloc(1, sizeof(*de));
         if (de) {
           de->prev = entry;
           de->next = NULL;
@@ -371,13 +380,13 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
       /* skip hidden files and . / .. */
     } else {
       if (dir->numentries) {
-	if ((entry->next = malloc(sizeof(*(entry->next)))) == NULL) {
+	if ((entry->next = calloc(1, sizeof(*(entry->next)))) == NULL) {
 	  goto ReadDirDone;
 	}
 	entry->next->prev = entry;
 	entry = entry->next;
       } else {
-	if ((dir->firstentry = malloc(sizeof(*(dir->firstentry)))) == NULL) {
+	if ((dir->firstentry = calloc(1, sizeof(*(dir->firstentry)))) == NULL) {
 	  goto ReadDirDone;
 	}
 	entry = dir->firstentry;
@@ -462,7 +471,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
     if (arr) {
       int nsort = 0;
       for (e = dir->firstentry; e; e = e->next) {
-        if (e->name && (e->name[0] == '[' || e->name[0] == '<')) {
+        if (e->pseudo) {   /* by flag: real files are called "[GAME]" and "<------>" too */
           if (tail) tail->next = e; else head = e;
           e->prev = tail;
           tail = e;
