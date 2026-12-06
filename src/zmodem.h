@@ -18,3 +18,4 @@ int zmodem_send_end(void);
 /* When non-zero (the default) the receiver advertises CANFC32 and the
  * sender uses 32-bit CRCs. Cleared only for testing the 16-bit paths. */
 extern int zmodem_recv_crc32;
+extern int zmodem_recv_saved;

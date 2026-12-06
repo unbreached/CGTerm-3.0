@@ -932,6 +932,13 @@ int xfer_recv(void) {
       char msg[96];
       snprintf(msg, sizeof(msg), "Received %d ZMODEM file%s", files, files == 1 ? "" : "s");
       menu_draw_message(msg);
+    } else if (zmodem_recv_saved > 0) {
+      /* part of the batch is on disk: say that, not just "failed" */
+      char msg[96];
+      snprintf(msg, sizeof(msg), "ZMODEM %s - %d file%s saved", xfer_cancel ? "cancelled" : "did not finish",
+               zmodem_recv_saved, zmodem_recv_saved == 1 ? "" : "s");
+      menu_draw_message(msg);
+      files = zmodem_recv_saved;
     } else {
       menu_draw_message(xfer_cancel ? "ZMODEM cancelled" : "ZMODEM receive failed");
     }

@@ -30,6 +30,7 @@ extern int xfer_end_file(const char *remote_name);
 extern void xfer_abort_file(void);
 
 int zmodem_recv_crc32 = 1;
+int zmodem_recv_saved = 0;   /* files really saved by the last zmodem_recv(), also when it returns 0 */
 
 /* ---- protocol constants ---------------------------------------------- */
 
@@ -1064,6 +1065,7 @@ out:
              finished ? "had failures" : "did not finish");
     xfer_progress_status(msg, (int)rxbytes, (int)rxbytes);
   }
+  zmodem_recv_saved = files;
   return (finished && failed == 0) ? files : 0;
 }
 
