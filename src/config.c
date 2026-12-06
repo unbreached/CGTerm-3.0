@@ -213,11 +213,20 @@ int cfg_init(char *argv0) {
     {
       static const char *legacy[] = { "cgterm.cfg", "cgterm-bookmarks.cfg", "cgterm-notes.cfg", "cgterm-history.log", "cgchat.cfg", "cgedit.cfg", NULL };
       int i;
-      for (i = 0; legacy[i]; i++) {
-        char dst[600];
+      /* Old versions kept these files next to the program. Take them from
+       * there, never from the current directory: started inside an
+       * unpacked archive or a share, a planted cgterm.cfg or notes file
+       * would otherwise become the user's own for good. */
+      char exedir[MAX_PATH] = "";
+      DWORD got = GetModuleFileNameA(NULL, exedir, sizeof(exedir));
+      char *slash = (got > 0 && got < sizeof(exedir)) ? strrchr(exedir, '\\') : NULL;
+      if (slash) *slash = 0; else exedir[0] = 0;
+      for (i = 0; exedir[0] && legacy[i]; i++) {
+        char dst[600], src[600];
         snprintf(dst, sizeof(dst), "%s\\%s", userdir, legacy[i]);
-        if (!cfg_file_exists(dst) && cfg_file_exists((char *)legacy[i])) {
-          CopyFileA(legacy[i], dst, TRUE);
+        snprintf(src, sizeof(src), "%s\\%s", exedir, legacy[i]);
+        if (!cfg_file_exists(dst) && cfg_file_exists(src)) {
+          CopyFileA(src, dst, TRUE);
         }
       }
     }

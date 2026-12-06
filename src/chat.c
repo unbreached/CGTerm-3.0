@@ -295,7 +295,8 @@ void chat_inputkey(unsigned char key) {
       }
       if (input_len < input_maxlen) {
 	++input_len;
-	i = strlen((const char *)(input_buffer + input_pos + input_offset)) + 1;
+	/* by length, not strlen: '@' is screen code 0 and is not the end */
+	i = input_len - (input_pos + input_offset);
 	memmove(input_buffer + input_pos + input_offset + 1,
 		input_buffer + input_pos + input_offset,
 		i);
@@ -372,11 +373,9 @@ void chat_inputkey(unsigned char key) {
 	--input_offset;
       }
       i = input_offset + input_pos;
-      while (input_buffer[i]) {
-	input_buffer[i] = input_buffer[i+1];
-	color_buffer[i] = color_buffer[i+1];
-	++i;
-      }
+      /* by length: '@' is screen code 0 and is not the end of the line */
+      memmove(input_buffer + i, input_buffer + i + 1, (size_t)(input_len - i));
+      memmove(color_buffer + i, color_buffer + i + 1, (size_t)(input_len - i));
       --input_len;
       if (input_len == 0) {
 	input_color = input_startcolor;
@@ -387,11 +386,9 @@ void chat_inputkey(unsigned char key) {
   case 148: // insert
     if (input_pos + input_offset < input_len) {
       i = input_offset + input_pos;
-      while (input_buffer[i]) {
-	input_buffer[i] = input_buffer[i+1];
-	color_buffer[i] = color_buffer[i+1];
-	++i;
-      }
+      /* by length: '@' is screen code 0 and is not the end of the line */
+      memmove(input_buffer + i, input_buffer + i + 1, (size_t)(input_len - i));
+      memmove(color_buffer + i, color_buffer + i + 1, (size_t)(input_len - i));
       --input_len;
       if (input_len == 0) {
 	input_color = input_startcolor;

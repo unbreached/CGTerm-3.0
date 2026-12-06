@@ -82,6 +82,7 @@ static int net_telnet_seen = 0; /* peer negotiated Telnet -> escape outgoing 0xF
                                    un-escape incoming IAC IAC (also in raw mode) */
 static int tn_pushback = -1;    /* one byte held back for the next read (raw-peer 0xFF) */
 static int tn_data_bytes = 0;   /* data bytes delivered since connect (detection window) */
+int net_user_hangup = 0;        /* the last disconnect was the user's own (no auto redial) */
 static int tn_replies = 0;      /* negotiation replies sent this connection (flood cap) */
 static int tn_sb_first = -1;    /* first data byte of the current subnegotiation */
 
@@ -93,10 +94,16 @@ static int tn_sb_first = -1;    /* first data byte of the current subnegotiation
  * incoming 0xFF pairs eaten). So in PETSCII mode a first negotiation is
  * only believed inside this many data bytes from connect. */
 #define TN_DETECT_WINDOW 512
+/* ANSI art has the same problem with CP437 0xFF (a blank) in front of
+ * 0xFA-0xFE, so ANSI mode gets a window too. It is wider because ANSI
+ * boards are usually behind Telnet, and a real Telnet server answers the
+ * offer this client sends at connect long before this much text. */
+#define TN_DETECT_WINDOW_ANSI 4096
 #define TN_MAX_REPLIES 256
 
 static int tn_may_start(void) {
-  return net_telnet_seen || cfg_termmode == 1 || tn_data_bytes < TN_DETECT_WINDOW;
+  return net_telnet_seen ||
+         tn_data_bytes < (cfg_termmode == 1 ? TN_DETECT_WINDOW_ANSI : TN_DETECT_WINDOW);
 }
 
 static void net_reset_telnet(void) {
@@ -128,14 +135,29 @@ static int net_write(const unsigned char *p, int n) {
       continue;
     }
     if (r < 0 && (WOULDBLOCK() || errno == EINTR)) {
-      fd_set wfds;
-      struct timeval tv;
-      FD_ZERO(&wfds);
-      FD_SET(conn, &wfds);
-      tv.tv_sec = 5;
-      tv.tv_usec = 0;
-      if (select((int)conn + 1, NULL, &wfds, NULL, &tv) > 0) {
+      /* Wait in short slices and keep the window alive. A slow bridge
+       * (tcpser at 1200 baud) can take many seconds to drain a kernel
+       * buffer during an upload; only 30 s without a single byte going
+       * out is a dead peer. */
+      int slices = 0, writable = 0;
+      while (slices++ < 300 && ISCONNECTED()) {
+        fd_set wfds;
+        struct timeval tv;
+        FD_ZERO(&wfds);
+        FD_SET(conn, &wfds);
+        tv.tv_sec = 0;
+        tv.tv_usec = 100000;
+        if (select((int)conn + 1, NULL, &wfds, NULL, &tv) > 0) {
+          writable = 1;
+          break;
+        }
+        gfx_vbl();
+      }
+      if (writable) {
         continue;
+      }
+      if (!ISCONNECTED()) {
+        return 0;
       }
       if (net_status) net_status(2, "Send timed out");
       net_disconnect();
@@ -248,6 +270,7 @@ static int net_resolve(const char *host, const char *port, const struct addrinfo
   ResolveJob *job = calloc(1, sizeof(*job));
   SDL_Thread *th;
   int rc;
+  int cancel = 0;
 
   *out = NULL;
   if (!job) return 1;
@@ -265,7 +288,7 @@ static int net_resolve(const char *host, const char *port, const struct addrinfo
 
   for (;;) {
     SDL_Event ev;
-    int done, cancel = 0;
+    int done;
 
     SDL_mutexP(job->lock);
     done = job->done;
@@ -295,6 +318,11 @@ static int net_resolve(const char *host, const char *port, const struct addrinfo
   *out = job->result;
   SDL_DestroyMutex(job->lock);
   free(job);
+  if (cancel) {
+    /* ESC arrived just as the lookup finished: it is still a cancel */
+    if (*out) { freeaddrinfo(*out); *out = NULL; }
+    return 2;
+  }
   if (rc != 0 || *out == NULL) {
     if (*out) { freeaddrinfo(*out); *out = NULL; }
     return 1;
@@ -550,6 +578,13 @@ signed int net_receive_raw(void) {
   if (net_telnet_seen) {
     return net_telnet_byte();
   }
+  if (tn_state == TN_IAC) {
+    /* The terminal loop read a 0xFF as the last byte before a transfer
+     * started and is waiting to see what follows. On a raw board it is
+     * data: hand it over now, in order, not after the transfer. */
+    tn_state = TN_DATA;
+    return 0xFF;
+  }
   return net_raw_byte();
 }
 
@@ -578,7 +613,7 @@ static signed int net_telnet_byte(void) {
       c = net_raw_byte();
       if (c < 0) return c;
       if (c != 0xFF) {
-        if (tn_data_bytes < TN_DETECT_WINDOW) ++tn_data_bytes;
+        if (tn_data_bytes < TN_DETECT_WINDOW_ANSI) ++tn_data_bytes;
         return c;
       }
       tn_state = TN_IAC;
@@ -758,3 +793,10 @@ void net_test_attach(int fd) {
   tn_naws_agreed = 0;
 }
 #endif
+
+
+/* Disconnect because the user asked to: the main loop must not redial. */
+void net_hangup(void) {
+  net_user_hangup = 1;
+  net_disconnect();
+}

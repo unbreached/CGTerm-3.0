@@ -129,7 +129,8 @@ static void run_next_step(void) {
       pausing = 1;
       return;
     } else {
-      printf("Login script: unknown step '%s' - aborted\n", tok);
+      /* only the step letter: the rest may be a password with a typo */
+      printf("Login script: unknown step '%.2s' - aborted\n", tok);
       login_abort();
       return;
     }

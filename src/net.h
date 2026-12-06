@@ -11,3 +11,5 @@ int net_connected(void);
  * nothing queued for the previous peer (paste, login script) reaches the
  * next one. May be NULL. */
 extern void (*net_session_reset_hook)(void);
+extern int net_user_hangup;
+void net_hangup(void);

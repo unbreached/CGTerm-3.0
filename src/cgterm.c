@@ -72,12 +72,38 @@ char *default_cgterm_cfg[] = {
 };
 
 
-void print_net_status(int code, char *message) {
-  if (code == 2) {
-    ffd2(0x96);
-    print_ascii((const unsigned char *)message);
+/* One line from the client itself (not from the board), in a colour.
+ * In PETSCII mode it goes through the KERNAL print routine; in ANSI mode
+ * that routine would draw letters as CP437 symbols and change the colour
+ * behind the ANSI parser's back, so the line is sent through the parser
+ * as plain text with SGR codes instead.
+ *   colour: 0 = error (light red), 1 = notice (yellow) */
+static void term_msg(int colour, const char *text) {
+  const char *p;
+  if (cfg_termmode == 1) {
+    for (p = colour ? "\033[1;33m" : "\033[1;31m"; *p; p++) ansi_out((unsigned char)*p);
+    for (p = text; *p; p++) ansi_out((unsigned char)*p);
+    for (p = "\033[0m\r\n"; *p; p++) ansi_out((unsigned char)*p);
+  } else {
+    ffd2(colour ? 0x9e : 0x96);
+    print_ascii((const unsigned char *)text);
     ffd2(0x05);
     ffd2(0x0d);
+  }
+}
+
+static void term_newline(void) {
+  if (cfg_termmode == 1) {
+    ansi_out('\r');
+    ansi_out('\n');
+  } else {
+    ffd2(0x0d);
+  }
+}
+
+void print_net_status(int code, char *message) {
+  if (code == 2) {
+    term_msg(0, message);
   }
 }
 
@@ -343,7 +369,7 @@ int main(int argc, char *argv[]) {
     gfx_setcursxy(0, 0);
     ffd2(147);  /* clear screen for normal use */
     if (splash_save_failed) {
-      print("\x96" "cOULD NOT SAVE SETTINGS - CONFIG FOLDER NOT WRITABLE\x05\x0d");
+      term_msg(0, "Could not save settings - config folder not writable");
     }
   }
 
@@ -385,7 +411,7 @@ int main(int argc, char *argv[]) {
 
   if (cfg_host) {
     if (modem_connect(cfg_host, cfg_port, &print_net_status)) {
-      print("\x96" "cONNECT FAILED.\x05\x0d");
+      term_msg(0, "Connect failed.");
       gfx_vbl();
     }
     cfg_nextreconnect = timer_get_ticks() + cfg_reconnect * 1000;
@@ -394,7 +420,10 @@ int main(int argc, char *argv[]) {
 
   if (cfg_logfile) {
     if (!session_capture_open(cfg_logfile)) {
-      return(1);
+      /* not fatal: an unmounted volume in "logfile =" must not keep the
+       * program from starting, with the reason only on an invisible stdout */
+      cfg_logfile = NULL;
+      menu_draw_message_timed("Could not open the capture file (logfile). Not capturing.", 4000);
     }
   }
   atexit(session_capture_close);
@@ -428,7 +457,7 @@ int main(int argc, char *argv[]) {
     if (!net_connected() && cfg_host && cfg_reconnect && cfg_nextreconnect) {
       if (timer_get_ticks() > cfg_nextreconnect) {
 	if (net_connect(cfg_host, cfg_port, &print_net_status)) {
-	  print("\x96" "rECONNECT FAILED.\x05\x0d");
+	  term_msg(0, "Reconnect failed.");
 	  gfx_vbl();
 	}
 	cfg_nextreconnect = timer_get_ticks() + cfg_reconnect * 1000;
@@ -480,16 +509,19 @@ int main(int argc, char *argv[]) {
     was_connected = net_connected();
 
     if (c == -2) {
-      print("\x0d\x96" "dISCONNECTED!\x05\x0d");
+      term_newline();
+      term_msg(0, "Disconnected!");
       login_abort();
       /* -r N / reconnect = N: redial N seconds after ANY drop, not only when
-       * the drop happened within N seconds of the last attempt */
-      if (cfg_reconnect > 0) {
+       * the drop happened within N seconds of the last attempt. Hanging up
+       * yourself is not a drop: stay offline. */
+      if (cfg_reconnect > 0 && !net_user_hangup) {
 	cfg_nextreconnect = timer_get_ticks() + cfg_reconnect * 1000;
-	print("\x9e" "rEDIALING...\x05\x0d");
+	term_msg(1, "Redialing...");
       } else {
 	cfg_nextreconnect = 0;
       }
+      net_user_hangup = 0;
     }
 
     if (k || c >= 0) {
@@ -503,7 +535,12 @@ int main(int argc, char *argv[]) {
 	  net_send(10);
 	}
 	if (cfg_localecho) {
-	  ffd2(k);
+	  if (cfg_termmode == 1) {
+	    ansi_out(k);
+	    if (k == 13) ansi_out(10);
+	  } else {
+	    ffd2(k);
+	  }
 	  session_capture_byte(k);
 	}
       }

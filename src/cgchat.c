@@ -129,7 +129,8 @@ int main(int argc, char *argv[]) {
       break;
 
     case 'z':
-      if ((cfg_zoom = strtol(optarg, (char **)NULL, 10)) == 0) {
+      cfg_zoom = (int)strtol(optarg, (char **)NULL, 10);
+      if (cfg_zoom < 1 || cfg_zoom > 4) {
 	usage();
 	return(1);
       }
@@ -183,6 +184,10 @@ int main(int argc, char *argv[]) {
     cfg_host = argv[0];   /* the resolver decides what is a valid host */
     if (argc == 2) {
       cfg_port = (int)strtol(argv[1], (char **)NULL, 10);
+      if (cfg_port < 1 || cfg_port > 65535) {
+	usage();
+	return(1);
+      }
     }
 
   } else {

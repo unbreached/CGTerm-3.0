@@ -150,12 +150,19 @@ static void clipboard_fetch(void (*sink)(const char *text, int n)) {
 #ifdef __APPLE__
     fp = popen("pbpaste", "r");
 #else
-    fp = popen("xclip -selection clipboard -o 2>/dev/null || xsel --clipboard -o 2>/dev/null || wl-paste 2>/dev/null", "r");
+    /* timeout: xclip waits for ever on a selection owner that does not answer */
+    fp = popen("timeout 2 xclip -selection clipboard -o 2>/dev/null || timeout 2 xsel --clipboard -o 2>/dev/null || timeout 2 wl-paste 2>/dev/null", "r");
 #endif
     if (!fp) return;
 
-    while ((len = (int)fread(buf, 1, sizeof(buf), fp)) > 0) {
-      sink(buf, len);
+    {
+      /* nobody pastes more than this into a BBS; a clipboard holding a
+       * huge file must not stall the window while it is read to the end */
+      long total = 0;
+      while (total < 65536 && (len = (int)fread(buf, 1, sizeof(buf), fp)) > 0) {
+        sink(buf, len);
+        total += len;
+      }
     }
     pclose(fp);
   }

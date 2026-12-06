@@ -1519,7 +1519,7 @@ static void ui_history(void) {
     return;
   }
   if (net_connected()) {
-    net_disconnect();
+    net_hangup();
   }
   menu_hide();
   kbd_focus = FOCUS_TERM;
@@ -1610,7 +1610,7 @@ void ui_metakey(SDL_keysym *keysym) {
 
   case SDLK_d:
     if (net_connected()) {
-      net_disconnect();
+      net_hangup();
     } else {
       /* Pre-fill with host:port if we have both */
       {
