@@ -266,9 +266,9 @@ static int fs_extract_entry(DiskImage *di, DirEntry *de, const char *dir, char *
     for (suffix = 1; suffix < 1000; suffix++) {
       snprintf(alt, sizeof(alt), "%s.%d", path, suffix);
       if ((probe = fopen(alt, "rb")) == NULL) {
-        snprintf(path, sizeof(path), "%s", alt);
+        snprintf(path, sizeof(path), "%.*s", (int)sizeof(path) - 1, alt);
         snprintf(alt, sizeof(alt), "%s.%d", hostname, suffix);
-        snprintf(hostname, hsz, "%s", alt);
+        snprintf(hostname, hsz, "%.*s", (int)hsz - 1, alt);
         break;
       }
       fclose(probe);
@@ -1260,7 +1260,7 @@ void ui_create_d64_label(char *label) {
   }
 
   /* Set download directory to the new .d64 */
-  snprintf(cfg_dldir, 256, "%s", new_d64_path);
+  snprintf(cfg_dldir, 256, "%.255s", new_d64_path);
 
   snprintf(msg, sizeof(msg), "Created: %s", new_d64_path);
   menu_draw_message(msg);
@@ -1539,7 +1539,7 @@ static void ui_history(void) {
     return;
   }
   for (i = 0; i < n; i++) {
-    snprintf(lines[i], sizeof(lines[i]), "%s  %s:%d", entries[i].when, entries[i].host, entries[i].port);
+    snprintf(lines[i], sizeof(lines[i]), "%.24s  %.60s:%d", entries[i].when, entries[i].host, entries[i].port);
     items[i] = lines[i];
   }
   sel = menu_choose_list("HISTORY", items, n, 0);

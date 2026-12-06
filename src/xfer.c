@@ -1625,7 +1625,7 @@ int xfer_save_file_in_dir(char *filename) {
                  (ext && ext != safe_filename) ? ext : "");
         probe = fopen(altname, "rb");
         if (probe == NULL) {
-          snprintf(name, sizeof(name), "%s", altname);
+          snprintf(name, sizeof(name), "%.*s", (int)sizeof(name) - 1, altname);
           break;
         }
         fclose(probe);

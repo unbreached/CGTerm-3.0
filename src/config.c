@@ -253,14 +253,14 @@ int cfg_init(char *argv0) {
     if (userprofile) {
       snprintf(cfg_xferdir, sizeof(cfg_xferdir), "%s", userprofile);
     } else {
-      getcwd(cfg_xferdir, sizeof(cfg_xferdir));
+      if (getcwd(cfg_xferdir, sizeof(cfg_xferdir)) == NULL) snprintf(cfg_xferdir, sizeof(cfg_xferdir), ".");
     }
   }
 #else
   if (cfg_homedir && cfg_homedir[0] != '.') {
     snprintf(cfg_xferdir, sizeof(cfg_xferdir), "%s", cfg_homedir);
   } else {
-    getcwd(cfg_xferdir, sizeof(cfg_xferdir));
+    if (getcwd(cfg_xferdir, sizeof(cfg_xferdir)) == NULL) snprintf(cfg_xferdir, sizeof(cfg_xferdir), ".");
   }
 #endif
 
@@ -271,14 +271,14 @@ int cfg_init(char *argv0) {
     if (userprofile) {
       snprintf(cfg_dldir, sizeof(cfg_dldir), "%s\\Downloads", userprofile);
     } else {
-      getcwd(cfg_dldir, sizeof(cfg_dldir));
+      if (getcwd(cfg_dldir, sizeof(cfg_dldir)) == NULL) snprintf(cfg_dldir, sizeof(cfg_dldir), ".");
     }
   }
 #else
   if (cfg_homedir && cfg_homedir[0] != '.') {
     snprintf(cfg_dldir, sizeof(cfg_dldir), "%s/Downloads", cfg_homedir);
   } else {
-    getcwd(cfg_dldir, sizeof(cfg_dldir));
+    if (getcwd(cfg_dldir, sizeof(cfg_dldir)) == NULL) snprintf(cfg_dldir, sizeof(cfg_dldir), ".");
   }
 #endif
 
@@ -836,7 +836,7 @@ static void cfg_resolve_link(char *path, size_t size) {
   struct stat st;
   char real[PATH_MAX];
   if (lstat(path, &st) == 0 && S_ISLNK(st.st_mode) && realpath(path, real) != NULL) {
-    snprintf(path, size, "%s", real);
+    snprintf(path, size, "%.*s", (int)size - 1, real);
   }
 #else
   (void)path; (void)size;
@@ -867,7 +867,7 @@ int cfg_save_setting(const char *key, const char *value) {
 
   cfg_get_config_path(fname, sizeof(fname));
   cfg_resolve_link(fname, sizeof(fname));
-  snprintf(tmpname, sizeof(tmpname), "%s.tmp", fname);
+  snprintf(tmpname, sizeof(tmpname), "%.*s.tmp", (int)sizeof(tmpname) - 5, fname);
 
   in = fopen(fname, "r");
   out = fopen(tmpname, "w");
@@ -1355,7 +1355,7 @@ void cfg_log_connection(const char *host, int port) {
         char *start = memchr(buf, '\n', got);
         char tmpname[530];
         FILE *out;
-        snprintf(tmpname, sizeof(tmpname), "%s.tmp", fname);
+        snprintf(tmpname, sizeof(tmpname), "%.*s.tmp", (int)sizeof(tmpname) - 5, fname);
         if (start != NULL && (out = fopen(tmpname, "wb")) != NULL) {
           size_t keep = got - (size_t)(start + 1 - buf);
           cfg_make_private(out);

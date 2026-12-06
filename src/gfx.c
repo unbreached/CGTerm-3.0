@@ -357,7 +357,7 @@ int gfx_init(int fullscreen, char *appname) {
       charheight = 8 * cfg_zoom;
       gfx_width = cfg_zoom * GFX_WIDTH;
       gfx_height = cfg_zoom * GFX_HEIGHT;
-      snprintf(val, sizeof(val), "%d", cfg_zoom);
+      snprintf(val, sizeof(val), "%d", cfg_zoom & 0xff);
       cfg_save_setting("zoom", val);
     }
   }
@@ -1155,7 +1155,7 @@ void gfx_set_columns(int cols) {
     snprintf(val, sizeof(val), "%d", cfg_columns);
     cfg_save_setting("columns", val);
     if (cfg_zoom != old_zoom) {
-      snprintf(val, sizeof(val), "%d", cfg_zoom);
+      snprintf(val, sizeof(val), "%d", cfg_zoom & 0xff);
       cfg_save_setting("zoom", val);
     }
   }
@@ -2124,7 +2124,7 @@ void gfx_handle_resize(int w, int h) {
     gfx_set_zoom(z);             /* snaps to the exact integer-zoom size */
     if (z == cfg_zoom) {
       char val[8];
-      snprintf(val, sizeof(val), "%d", cfg_zoom);
+      snprintf(val, sizeof(val), "%d", cfg_zoom & 0xff);
       cfg_save_setting("zoom", val);
     }
   }

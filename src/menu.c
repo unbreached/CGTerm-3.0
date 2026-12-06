@@ -1129,7 +1129,7 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
   SDL_FillRect(menu_surface, &r, bgcolor);
   if (xfer_last_message[0]) {
     char shown[40];
-    snprintf(shown, sizeof(shown), "%s", xfer_last_message);
+    snprintf(shown, sizeof(shown), "%.*s", (int)sizeof(shown) - 1, xfer_last_message);
     font_draw_string_color(lx + 200, menu_height - 54, shown, 0xff, 0xdd, 0x44);
   }
 
@@ -2504,7 +2504,7 @@ void menu_keyboard_test(void) {
               /* kbd_files[] is a stack array of this function: keep the
                * name in config.c's persistent buffer instead of dangling */
               extern char keyboard[256];
-              snprintf(keyboard, sizeof(keyboard), "%s", fname);
+              snprintf(keyboard, sizeof(keyboard), "%.255s", fname);
               cfg_keyboard = keyboard;
               /* a shipped profile is saved by name (the asset folder moves
                * with the install); one of the user's own by its full path */
@@ -2956,7 +2956,7 @@ int menu_macros(void) {
       font_draw_string_color(lx + 10, y, keystr, 0xff, 0xff, (i == sel) ? 0x54 : 0xff);
       font_set_font(menu_font[0]);
       font_draw_string_color(lx + 20, y, "]", PAL_BRACKET);
-      snprintf(body, sizeof(body), "%s", filled ? txt : "(empty)");
+      snprintf(body, sizeof(body), "%.*s", (int)sizeof(body) - 1, filled ? txt : "(empty)");
       font_draw_string_color(lx + 40, y, body, vr, vg, vb);
       if (editing && i == sel) {
         /* caret under the insertion point ("[n] " prefix is 4 cells) */
