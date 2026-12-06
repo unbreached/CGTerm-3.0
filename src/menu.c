@@ -3150,30 +3150,20 @@ void menu_draw_bookmarks_sel(int selected) {
     font_draw_string_color(hx, hy, "Enter/0-9=", 0x00, 0xee, 0xff);   /* a digit dials 0-9 at once */
     font_set_font(menu_font[1]);
     font_draw_string_color(hx + 100, hy, "dial", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 155, hy, "A=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 175, hy, "add", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 210, hy, "E=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 230, hy, "edit", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 275, hy, "D=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 295, hy, "del", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 335, hy, "N=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 355, hy, "notes", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 410, hy, "+=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 430, hy, "add current", 0x00, 0xff, 0x66);
-    font_set_font(menu_font[0]);
-    font_draw_string_color(hx + 545, hy, "Esc=", 0x00, 0xee, 0xff);
-    font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 585, hy, "back", 0x00, 0xff, 0x66);
+    {
+      /* key, label, x of the key; the label follows 20 px (40 for Esc) later */
+      static const struct { const char *key, *label; int x, gap; } hints[] = {
+        { "A=", "add", 150, 20 }, { "E=", "edit", 205, 20 }, { "D=", "del", 270, 20 },
+        { "N=", "notes", 325, 20 }, { "+=", "add last", 400, 20 }, { "Esc=", "back", 515, 40 },
+      };
+      unsigned int h;
+      for (h = 0; h < sizeof(hints) / sizeof(hints[0]); h++) {
+        font_set_font(menu_font[0]);
+        font_draw_string_color(hx + hints[h].x, hy, hints[h].key, 0x00, 0xee, 0xff);
+        font_set_font(menu_font[1]);
+        font_draw_string_color(hx + hints[h].x + hints[h].gap, hy, hints[h].label, 0x00, 0xff, 0x66);
+      }
+    }
   }
 
   menu_dirty = SDL_TRUE;
