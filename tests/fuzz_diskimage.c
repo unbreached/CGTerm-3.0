@@ -63,6 +63,11 @@ int main(int argc, char **argv) {
   FILE *f;
 
   if (argc > 1) iters = atoi(argv[1]);
+  /* FUZZ_SEED=n picks other inputs than the built-in ones (CI passes its
+   * run number); the seed is printed so a failure can be repeated. */
+  if (getenv("FUZZ_SEED")) rng_state = (unsigned int)strtoul(getenv("FUZZ_SEED"), NULL, 10);
+  printf("seed %u\n", rng_state);
+
   if (argc > 2 && strcmp(argv[2], "d81") == 0) { size = 819200; path = "/tmp/cgt-fuzz.d81"; }
   if (argc > 2 && strcmp(argv[2], "d71") == 0) { size = 349696; path = "/tmp/cgt-fuzz.d71"; }
 

@@ -30,6 +30,11 @@ int main(int argc, char **argv) {
   int it, worst_reply = 0;
   long total_in = 0, total_data = 0;
 
+  /* FUZZ_SEED=n picks other inputs than the built-in ones (CI passes its
+   * run number); the seed is printed so a failure can be repeated. */
+  if (getenv("FUZZ_SEED")) rng_state = (unsigned int)strtoul(getenv("FUZZ_SEED"), NULL, 10);
+  printf("seed %u\n", rng_state);
+
   for (it = 0; it < iters; it++) {
     unsigned char in[2048], junk[8192];
     int sv[2], len, i, replied = 0, r, spins;

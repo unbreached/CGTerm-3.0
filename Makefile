@@ -40,15 +40,26 @@ else
   endif
 endif
 
+# Targets that compile nothing must work without SDL installed.
+NOBUILD_GOALS := clean distclean uninstall dist-src checksums info
+ifeq (,$(filter $(NOBUILD_GOALS),$(MAKECMDGOALS)))
 ifeq ($(shell sdl-config --version 2>/dev/null),)
   $(error sdl-config not found: install SDL 1.2 / sdl12-compat development files)
 endif
+endif
 
-# Music is played through libopenmpt (see OPENMPT_* above). The old
-# SDL_mixer switch is gone: it was hard-wired off and printed "music support
-# disabled" on every build, which was not true.
-SDL_MIXER_CFLAGS :=
-SDL_MIXER_LDFLAGS :=
+# Music is played through libopenmpt (see OPENMPT_* above).
+
+# Homebrew keeps headers and libraries outside the default search path, and
+# in a different place on Apple Silicon and Intel.
+ifeq ($(UNAME_S),Darwin)
+  BREW_PREFIX := $(shell brew --prefix 2>/dev/null)
+  ifeq ($(BREW_PREFIX),)
+    BREW_PREFIX := /opt/homebrew
+  endif
+  BREW_CFLAGS := -I$(BREW_PREFIX)/include
+  BREW_LDFLAGS := -L$(BREW_PREFIX)/lib
+endif
 
 # User-overridable optimization/warning flags.
 CFLAGS ?= -O2 -Wall
@@ -86,8 +97,8 @@ ifeq ($(WINDOWS_BUILD),1)
     SDL_LIBS := $(call winpath,$(SDL_LIBS))
   endif
 endif
-REQUIRED_CFLAGS := $(SDL_CFLAGS) -DPREFIX=\"$(PREFIX)\" -DCGTERM_DATADIR=\"$(DATADIR)\" -I$(SRCDIR) $(PLATFORM_CFLAGS) $(SDL_MIXER_CFLAGS) $(OPENMPT_CFLAGS) -I/opt/homebrew/include
-REQUIRED_LDFLAGS := $(SDL_LIBS) $(SOCKETLIBS) $(SDL_MIXER_LDFLAGS) -L/opt/homebrew/lib $(OPENMPT_LIBS) -lm
+REQUIRED_CFLAGS := $(SDL_CFLAGS) -DPREFIX=\"$(PREFIX)\" -DCGTERM_DATADIR=\"$(DATADIR)\" -I$(SRCDIR) $(PLATFORM_CFLAGS) $(OPENMPT_CFLAGS) $(BREW_CFLAGS)
+REQUIRED_LDFLAGS := $(SDL_LIBS) $(SOCKETLIBS) $(BREW_LDFLAGS) $(OPENMPT_LIBS) -lm
 
 # -MMD -MP emit per-object .d header-dependency files (see -include below) so a
 # changed .h triggers a rebuild of the objects that use it.
@@ -176,13 +187,6 @@ $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 
 $(BIN_LOCAL_DIR)/cgterm$(EXESUFFIX): $(OBJDIR)/cgterm.o $(COMMON_OBJS) $(TERM_OBJS) | $(BIN_LOCAL_DIR)
 	$(CC) -o $@ $^ $(ALL_LDFLAGS)
-ifeq ($(HAVE_SDL_MIXER),1)
-	@# macOS: copy libmikmod next to binary (dlopen can't find it otherwise due to SIP)
-	@case "$$(uname)" in Darwin) \
-		for lib in /opt/homebrew/lib/libmikmod.3.dylib /usr/local/lib/libmikmod.3.dylib; do \
-			if [ -f "$$lib" ]; then cp "$$lib" $(BIN_LOCAL_DIR)/libmikmod.dylib 2>/dev/null; break; fi; \
-		done ;; esac
-endif
 
 $(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX): $(OBJDIR)/cgchat.o $(COMMON_OBJS) $(CHAT_OBJS) | $(BIN_LOCAL_DIR)
 	$(CC) -o $@ $^ $(ALL_LDFLAGS)
@@ -217,6 +221,10 @@ install: all installdirs
 	$(MKDIR_P) $(DESTDIR)$(DATADIR)/fonts
 	$(INSTALL) -m 0644 $(ASSETDIR)/fonts/*.bmp $(DESTDIR)$(DATADIR)/fonts/
 	$(INSTALL) -m 0644 $(ASSETDIR)/fonts/LICENSES.txt $(DESTDIR)$(DATADIR)/fonts/
+	$(MKDIR_P) $(DESTDIR)$(DATADIR)/licenses
+	$(INSTALL) -m 0644 LICENSE THIRD-PARTY-NOTICES.txt $(DESTDIR)$(DATADIR)/licenses/
+	@if [ -f "$(ASSETDIR)/fonts/C64_TrueType_v1.2.1-STYLE/license.txt" ]; then \
+	  $(INSTALL) -m 0644 "$(ASSETDIR)/fonts/C64_TrueType_v1.2.1-STYLE/license.txt" $(DESTDIR)$(DATADIR)/licenses/C64-Pro-font-license.txt; fi
 
 # 'clean' keeps ./dist: that is where package-macos.sh and cross-compile-win.sh
 # leave the release zips. Use 'distclean' to remove those too.
@@ -237,8 +245,10 @@ TEST_CFLAGS := -O1 -g -Wall $(SAN) $(REQUIRED_CFLAGS)
 # The same suites under AddressSanitizer + UndefinedBehaviorSanitizer.
 # Meant for Linux and CI: on recent macOS a sanitized binary that links the
 # SDL/Cocoa libraries can hang in the dynamic loader before main() runs.
+# _FORTIFY_SOURCE is switched off for these builds: the sanitizer runtime
+# does not support it and misses reports when it is on.
 test-asan:
-	$(MAKE) test SAN="-fsanitize=address,undefined -fno-omit-frame-pointer"
+	$(MAKE) test SAN="-fsanitize=address,undefined -fno-omit-frame-pointer" HARDEN_CFLAGS="-fPIE -U_FORTIFY_SOURCE"
 
 check: test
 
@@ -291,5 +301,6 @@ checksums:
 uninstall:
 	$(RM) $(DESTDIR)$(BINDIR)/cgterm$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgchat$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgedit$(EXESUFFIX)
 	$(RM) -r $(DESTDIR)$(DATADIR)
+	-rmdir $(DESTDIR)$(dir $(DATADIR)) 2>/dev/null || true
 
 

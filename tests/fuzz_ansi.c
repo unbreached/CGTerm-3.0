@@ -20,6 +20,11 @@ int main(int argc, char **argv) {
   long bytes = 0;
   static const char finals[] = "ABCDEFGHJKLMPSTXfhlmnrsu@`dGc";
 
+  /* FUZZ_SEED=n picks other inputs than the built-in ones (CI passes its
+   * run number); the seed is printed so a failure can be repeated. */
+  if (getenv("FUZZ_SEED")) rng_state = (unsigned int)strtoul(getenv("FUZZ_SEED"), NULL, 10);
+  printf("seed %u\n", rng_state);
+
   setenv("SDL_VIDEODRIVER", "dummy", 1);
   setenv("SDL_AUDIODRIVER", "dummy", 1);
   setenv("CGTERM_ASSET_DIR", "assets", 0);
