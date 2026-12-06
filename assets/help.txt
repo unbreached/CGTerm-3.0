@@ -5,9 +5,9 @@
   KEYBOARD SHORTCUTS
   ------------------
   ESC          Open/close menu
-  ?            Show this help (or use menu)
+  ESC, ?       Show this help
   Alt+ESC      Send ESC to BBS (ANSI mode)
-  Ctrl+V       Paste from clipboard (paced)
+  Ctrl+V/Cmd+V Paste (also in dialogs)
   PageUp/Down  Scroll back through history
                (ANSI mode: Shift+PageUp/Down)
 
@@ -23,7 +23,7 @@
   W  Upper/Lowercase      G  PETSCII/ANSI
   E  Local echo           F  Fullscreen
   K  Keyboard layout      H  Charset
-  M  Oldskool modem       O  Options
+  M  Oldskool Mode        O  Options
   C  Record macro         V  Play macro
   A  Abort                Q  Quit
 
@@ -54,10 +54,11 @@
   ALT+SHIFT = switch upper/lower case
     (like CBM+SHIFT on a real C64)
   CTRL = C64 Control key
-    Ctrl+1 Black    Ctrl+5 Green
-    Ctrl+2 White    Ctrl+6 Blue
-    Ctrl+3 Red      Ctrl+7 Yellow
-    Ctrl+4 Cyan     Ctrl+8 Orange
+    Ctrl+1 Black    Ctrl+5 Purple
+    Ctrl+2 White    Ctrl+6 Green
+    Ctrl+3 Red      Ctrl+7 Blue
+    Ctrl+4 Cyan     Ctrl+8 Yellow
+    Ctrl+9 Reverse on, Ctrl+0 off
 
   SPECIAL KEYS (PETSCII MODE)
   ---------------------------
@@ -69,9 +70,11 @@
   Arrow keys   Cursor up/down/left/right
   Return       RETURN (Shift+Return = sh-RET)
   F1-F8        C64 function keys
-  ` (backtick) C64 left-arrow key
-  Any key can be remapped in default.kbd;
-  find a key's code with ESC -> K -> T.
+  _ underscore C64 left-arrow key
+  Alt and Ctrl combinations come from
+  the keyboard profile (ESC, K). Put
+  your own in ~/.cgterm-kbd and test
+  the keys with ESC, K, T.
 
   FILE TRANSFERS [T]
   ------------------

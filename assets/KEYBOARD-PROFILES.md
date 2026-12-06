@@ -35,8 +35,6 @@ keyboard menu with "(mine)" after its name:
 
 ## Notes
 
-- The Linux and Windows profiles are based on the existing `us.kbd`, `swedish.kbd` and `windows.kbd`.
-- The macOS profiles are based on the more complete `Mac5.kbd` table.
 - `mac-se-c64.kbd` is a best-effort Swedish profile and is the one most likely to need small follow-up adjustments after live testing.
 
 ## What a profile controls

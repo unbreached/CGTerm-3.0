@@ -48,6 +48,7 @@ void gfx_delete(void);
 void gfx_insert(void);
 void gfx_conv_screen_to_pet(unsigned char *chars, unsigned char *colors, unsigned char *petsciibuf, int *lastcolor, int *reverse, int addcr, int width);
 void gfx_savescreen(char *filename);
+extern int gfx_savescreen_failed;
 void gfx_set_title(const char *title);
 void gfx_toggle_fullscreen(void);
 void gfx_reload_charset(void);

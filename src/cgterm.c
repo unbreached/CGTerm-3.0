@@ -299,6 +299,7 @@ int main(int argc, char *argv[]) {
   if (cfg_sound) {
     music_preload_mikmod();
     if (music_init() == 0) {
+      music_set_volume(cfg_musicvolume);   /* the saved volume, from the first note */
       /* SDL_mixer handles audio — load bell as SFX chunk */
       path_build_asset(fname, sizeof(fname), "bell.wav");
       sound_bell = music_load_sfx(fname);

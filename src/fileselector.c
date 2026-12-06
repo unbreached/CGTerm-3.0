@@ -6,6 +6,7 @@
 #include "diskimage.h"
 #include "dir.h"
 #include "fileselector.h"
+#include "config.h"
 #include "menu.h"
 
 
@@ -56,7 +57,15 @@ FileSelector *fs_new(const char *title, const char *path) {
   fs->selectedfile = NULL;
   fs->numtagged = 0;
 
-  fs_read_dir(fs, fs->path);
+  if (fs_read_dir(fs, fs->path) < 0 && cfg_homedir != NULL && strcmp(fs->path, cfg_homedir) != 0) {
+    /* The path is gone or unreadable (a removed folder or disk image, a
+     * folder the system denies). An empty list that closes on the next key
+     * was a dead end: the path could not be repaired from here. Start in
+     * the home folder instead and say so. */
+    menu_draw_message_timed("Path not found - showing your home folder", 2000);
+    snprintf(fs->path, sizeof(fs->path), "%s", cfg_homedir);
+    fs_read_dir(fs, fs->path);
+  }
   return(fs);
 }
 

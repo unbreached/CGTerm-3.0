@@ -31,6 +31,7 @@
 #include "clipboard.h"
 #include "login.h"
 #include "session.h"
+#include "sound.h"
 
 
 struct menu termmenu[] = {
@@ -555,6 +556,10 @@ static void fs_disk_info(void) {
 
 void ui_selectdirkey(SDL_keysym *keysym) {
   if (fsel == NULL || fsel->numentries == 0) {
+    if (fsel != NULL) {
+      fs_free(fsel);
+      fsel = NULL;
+    }
     menu_hide();
     kbd_focus = FOCUS_TERM;
     return;
@@ -569,6 +574,8 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     break;
 
   case SDLK_ESCAPE:
+    fs_free(fsel);   /* the listing was leaked on every cancel */
+    fsel = NULL;
     menu_hide();
     kbd_focus = FOCUS_TERM;
     ui_show_start_screen();
@@ -665,8 +672,9 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     /* In MULTIFILE mode: if files are tagged, Enter always sends them */
     if (select_mode == SEL_MULTIFILE && fsel->numtagged > 0) {
       /* Update xferdir to the current path — critical when inside a D64 */
+      /* only the upload path: sending files from a folder or image must
+       * not redirect later downloads into it */
       snprintf(cfg_xferdir, 256, "%s", fsel->path);
-      snprintf(cfg_dldir, 256, "%s", fsel->path);
       menu_hide();
       kbd_focus = select_focus;
       select_done_call(fsel);
@@ -780,19 +788,11 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     break;
 
   case SDLK_F2:
-    /* Save current path as default */
+    /* Save current path as default. Through the config writer: appending
+     * a line by hand added a new "dldir =" on every press, and on Windows
+     * wrote to a cgterm.cfg in the current folder that is never read. */
     {
-      FILE *cf;
-      char cfname[512];
-#ifdef WINDOWS
-      snprintf(cfname, sizeof(cfname), "cgterm.cfg");
-#else
-      snprintf(cfname, sizeof(cfname), "%s/.cgtermrc", cfg_homedir);
-#endif
-      cf = fopen(cfname, "a");
-      if (cf) {
-        fprintf(cf, "\ndldir = %s\n", fsel->path);
-        fclose(cf);
+      if (cfg_save_setting("dldir", fsel->path) && cfg_save_setting("xferdir", fsel->path)) {
         snprintf(cfg_dldir, 256, "%s", fsel->path);
         snprintf(cfg_xferdir, 256, "%s", fsel->path);
         menu_draw_message_timed("Path saved as default!", 2000);
@@ -1182,7 +1182,7 @@ static void save_screen_filename(char *filename) {
 #endif
     filename);
   gfx_savescreen(fullpath);
-  menu_draw_message_timed("Screen saved!", 3000);
+  menu_draw_message_timed(gfx_savescreen_failed ? "Could not save the screen there!" : "Screen saved!", 3000);
 }
 
 static void save_screen_dir_done(FileSelector *fs) {
@@ -1234,6 +1234,14 @@ void ui_create_d64_label(char *label) {
   unsigned char rawid[2] = { '0', '0' };
   char msg[560];
 
+  /* writing the new image replaces a file of the same name: ask first */
+  if (cfg_file_exists(new_d64_path) && !fs_confirm("That disk image exists. Overwrite it? (Y/N)")) {
+    menu_draw_message("Not created: the existing image was kept");
+    menu_show();
+    gfx_vbl();
+    return;
+  }
+
   di = di_create_image(new_d64_path, new_d64_size);
   if (di == NULL) {
     menu_draw_message("Couldn't create disk image!");
@@ -1244,7 +1252,12 @@ void ui_create_d64_label(char *label) {
 
   di_rawname_from_name(rawname, label);
   di_format(di, rawname, rawid);
-  di_free_image(di);
+  if (di_free_image(di) != 0) {
+    menu_draw_message("Could not write the disk image!");
+    menu_show();
+    gfx_vbl();
+    return;
+  }
 
   /* Set download directory to the new .d64 */
   snprintf(cfg_dldir, 256, "%s", new_d64_path);
@@ -1403,6 +1416,10 @@ static int ui_options(void) {
       cfg_sound ^= 1;
       cfg_save_setting("sound", cfg_sound ? "yes" : "no");
       music_set_volume(cfg_sound ? cfg_musicvolume : 0);
+      if (cfg_sound && sound_bell < 0) {
+        /* started with sound off: the audio device was never opened */
+        menu_draw_message_timed("Sound is on from the next start", 2500);
+      }
       break;
     case '+':
     case '-':
@@ -1455,8 +1472,9 @@ static int ui_options(void) {
     case 'c':
       if (session_capture_active()) {
         session_capture_close();
-      } else {
-        session_capture_open(cfg_logfile);
+      } else if (!session_capture_open(cfg_logfile)) {
+        /* e.g. the download path is a disk image: no file can be made there */
+        menu_draw_message_timed("Could not open a capture file (check the download path)", 3000);
       }
       break;
     case 'e':
@@ -1484,6 +1502,8 @@ static int ui_options(void) {
       if (!cfg_smoothscale) {
         gfx_set_zoom(cfg_zoom);   /* snap the window back to the exact zoom size */
       }
+      /* the scaling filter itself is chosen when the window system starts */
+      menu_draw_message_timed("The filter changes at the next start", 2500);
       break;
     case 'm': {
       /* Macro manager: edit the 10 text macros, or pick one to send. */
@@ -1530,7 +1550,13 @@ static void ui_history(void) {
     return;
   }
   if (net_connected()) {
+    if (!fs_confirm("Disconnect and dial this board? (Y/N)")) {
+      menu_hide();
+      kbd_focus = FOCUS_TERM;
+      return;
+    }
     net_hangup();
+    net_user_hangup = 0;   /* we are about to dial again ourselves */
   }
   menu_hide();
   kbd_focus = FOCUS_TERM;
@@ -1545,6 +1571,7 @@ static void ui_history(void) {
           cfg_bookmark_port[b] == entries[sel].port) {
         snprintf(cfg_connect_name, 128, "%s", cfg_bookmark_alias[b] ? cfg_bookmark_alias[b] : "");
         if (cfg_bookmark_termmode[b] == 1 && cfg_termmode == 0) enter_ansi_mode();
+        else if (cfg_bookmark_termmode[b] != 1 && cfg_termmode == 1) enter_petscii_mode();
         break;
       }
     }
@@ -1609,9 +1636,14 @@ void ui_metakey(SDL_keysym *keysym) {
     break;
     
   case SDLK_c:
-    if (macro_rec) {
+    if (cfg_termmode == 1) {
+      /* the recorder sits in the PETSCII key path */
+      menu_draw_message_timed("Macro recording works in PETSCII mode only", 2000);
+    } else if (macro_rec) {
       macro_rec = 0;
+      menu_draw_message_timed("Macro recorded (V plays it)", 1500);
     } else {
+      menu_draw_message_timed("Recording keys - ESC, C stops", 1500);
       macro_play = 0;   /* don't start recording over an in-progress playback */
       macro_ctr = 0;
       macro_len = 0;
@@ -1621,7 +1653,11 @@ void ui_metakey(SDL_keysym *keysym) {
 
   case SDLK_d:
     if (net_connected()) {
-      net_hangup();
+      /* one stray key must not drop a live session (Q already asks) */
+      if (fs_confirm("Disconnect from the board? (Y/N)")) {
+        net_hangup();
+      }
+      menu_hide();
     } else {
       /* Pre-fill with host:port if we have both */
       {
@@ -1637,6 +1673,7 @@ void ui_metakey(SDL_keysym *keysym) {
   case SDLK_e:
     cfg_localecho ^= 1;
     cfg_save_setting("localecho", cfg_localecho ? "yes" : "no");
+    menu_draw_message_timed(cfg_localecho ? "Local echo on" : "Local echo off", 1200);
     break;
 
   case SDLK_f:
@@ -1777,17 +1814,21 @@ void ui_metakey(SDL_keysym *keysym) {
     break;
 
   case SDLK_u:
-    /* Unjoin disk image — reset download path to ~/Downloads */
+    /* Unjoin disk image: downloads go to the folder that holds the image
+     * again. (This used to force ~/Downloads, discarding a download folder
+     * of your own, and said "unjoined" when no image was joined.) */
     {
-      char *home = cfg_homedir;
-      if (home && home[0] != '.') {
-#ifdef WINDOWS
-        snprintf(cfg_dldir, 256, "%s\\Downloads", home);
-#else
-        snprintf(cfg_dldir, 256, "%s/Downloads", home);
-#endif
+      if (path_is_disk_image(cfg_dldir)) {
+        char *sep = strrchr(cfg_dldir, FS_DIRSEP);
+        if (sep && sep != cfg_dldir) {
+          *sep = 0;
+        } else if (cfg_homedir) {
+          snprintf(cfg_dldir, 256, "%s", cfg_homedir);
+        }
+        menu_draw_message("Disk image unjoined");
+      } else {
+        menu_draw_message("No disk image is joined");
       }
-      menu_draw_message("Disk image unjoined");
       menu_show();
       kbd_focus = FOCUS_REQUESTER;
     }
@@ -1822,10 +1863,12 @@ void ui_metakey(SDL_keysym *keysym) {
     break;
 
   case SDLK_r:
-    if (!net_connected()) {
-      if (cfg_host) {
-	net_connect(cfg_host, cfg_port, &ui_display_net_status);
-      }
+    if (net_connected()) {
+      menu_draw_message_timed("Already connected", 1500);
+    } else if (!cfg_host) {
+      menu_draw_message_timed("No board to reconnect to yet", 1500);
+    } else {
+      net_connect(cfg_host, cfg_port, &ui_display_net_status);
     }
     break;
 
@@ -1852,6 +1895,8 @@ void ui_metakey(SDL_keysym *keysym) {
     if (macro_len) {
       macro_play = 1;
       macro_ctr = 0;
+    } else {
+      menu_draw_message_timed("No macro recorded (C records one)", 1500);
     }
     break;
 
@@ -1944,8 +1989,20 @@ void ui_xferkey(SDL_keysym *keysym) {
 	    ui_inputcall(30, "Enter file name:", xfer_filename, &xfer_save_file_cb, FOCUS_REQUESTER);
 	    ui_inputcall_on_cancel(&xfer_discard_download);
 	  }
+	} else {
+	  kbd_focus = FOCUS_REQUESTER;   /* the failure message closes on any key */
 	}
+      } else {
+	menu_draw_message_timed("Pick R (receive) or S (send) first", 2000);
+	menu_draw_xfer();
+	menu_update_xfer(xfer_direction, xfer_protocol);
+	menu_show();
       }
+    } else {
+      menu_draw_message_timed("Pick a protocol first", 2000);
+      menu_draw_xfer();
+      menu_update_xfer(xfer_direction, xfer_protocol);
+      menu_show();
     }
     break;
 

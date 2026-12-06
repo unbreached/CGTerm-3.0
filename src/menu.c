@@ -352,12 +352,44 @@ void menu_update_composite(void) {
     Uint8 *sp = (Uint8 *)src->pixels;
     Uint8 *dp = (Uint8 *)dst->pixels;
     int spitch = src->pitch, dpitch = dst->pitch;
-    for (y = 0; y < sh; y++) {
-      int syr = (y * dh) / sh;                    /* nearest source row */
-      Uint32 *drow = (Uint32 *)(dp + y * dpitch);
-      Uint32 *srow = (Uint32 *)(sp + syr * spitch);
-      for (x = 0; x < sw; x++) {
-        drow[x] = srow[(x * dw) / sw];            /* nearest source column */
+    if (sw < dw || sh < dh) {
+      /* Shrinking (zoom 1 is half size): nearest neighbour drops every
+       * second pixel row and column, which made all menu and help text
+       * unreadable. Average the source pixels each window pixel covers. */
+      for (y = 0; y < sh; y++) {
+        int y0 = (y * dh) / sh, y1 = ((y + 1) * dh) / sh;
+        Uint32 *drow = (Uint32 *)(dp + y * dpitch);
+        if (y1 <= y0) y1 = y0 + 1;
+        if (y1 > dh) y1 = dh;
+        for (x = 0; x < sw; x++) {
+          int x0 = (x * dw) / sw, x1 = ((x + 1) * dw) / sw;
+          unsigned int c0 = 0, c1 = 0, c2 = 0, c3 = 0, n = 0;
+          int xx, yy;
+          if (x1 <= x0) x1 = x0 + 1;
+          if (x1 > dw) x1 = dw;
+          for (yy = y0; yy < y1; yy++) {
+            Uint8 *px = sp + yy * spitch + x0 * 4;
+            for (xx = x0; xx < x1; xx++, px += 4) {
+              c0 += px[0]; c1 += px[1]; c2 += px[2]; c3 += px[3];
+              n++;
+            }
+          }
+          if (n == 0) n = 1;
+          {
+            Uint8 *out = (Uint8 *)&drow[x];
+            out[0] = (Uint8)(c0 / n); out[1] = (Uint8)(c1 / n);
+            out[2] = (Uint8)(c2 / n); out[3] = (Uint8)(c3 / n);
+          }
+        }
+      }
+    } else {
+      for (y = 0; y < sh; y++) {
+        int syr = (y * dh) / sh;                    /* nearest source row */
+        Uint32 *drow = (Uint32 *)(dp + y * dpitch);
+        Uint32 *srow = (Uint32 *)(sp + syr * spitch);
+        for (x = 0; x < sw; x++) {
+          drow[x] = srow[(x * dw) / sw];            /* nearest source column */
+        }
       }
     }
   }
@@ -530,11 +562,12 @@ void menu_print_menu(struct menu *menu) {
   menu_draw_item(lx, ty + 28, "B", "Bookmarks");
   menu_draw_item(lx, ty + 42, "D", "Connect/Disconnect");
   menu_draw_item(lx, ty + 56, "R", "Reconnect");
+  menu_draw_item(lx, ty + 70, "Y", "History");
 
   menu_draw_section_centered(rx, menu_width - lx, ty, "TRANSFERS & FiLES");
   menu_draw_item(rx, ty + 28, "T", "Transfer file");
-  menu_draw_item(rx, ty + 42, "J", "Set path");
-  menu_draw_item(rx, ty + 56, "U", "Unjoin image");
+  menu_draw_item(rx, ty + 42, "J", "Set paths");
+  menu_draw_item(rx, ty + 56, "U", "Unjoin disk image");
   menu_draw_item(rx, ty + 70, "N", "New disk image");
 
   /* Horizontal divider — middle of screen */
@@ -578,6 +611,7 @@ void menu_print_menu(struct menu *menu) {
 
     menu_draw_item(rx, ty + 112, "O", "Options");
     menu_draw_item(rx, ty + 126, "?", "Help");
+    menu_draw_item(rx, ty + 140, "X", "Copy screen text");
     menu_draw_item_redkey(rx, ty + 154, "Q", "Quit CGTerm");
   }
 
@@ -2625,7 +2659,7 @@ int menu_set_paths(void) {
 
       font_set_font(menu_font[0]);
       font_draw_string_color(lx, menu_height - 30,
-        "Press U/D/S/P to change a path, Esc to back", 0x60, 0x80, 0xff);
+        "Press U/D/S/P to change a path, Esc to go back", 0x60, 0x80, 0xff);
 
       menu_dirty = SDL_TRUE;
       menu_show();
@@ -3113,9 +3147,9 @@ void menu_draw_bookmarks_sel(int selected) {
     int hx = 15;
     int hy = menu_height - 20;
     font_set_font(menu_font[0]);
-    font_draw_string_color(hx, hy, "Enter/#=", 0x00, 0xee, 0xff);
+    font_draw_string_color(hx, hy, "Enter/0-9=", 0x00, 0xee, 0xff);   /* a digit dials 0-9 at once */
     font_set_font(menu_font[1]);
-    font_draw_string_color(hx + 80, hy, "connect", 0x00, 0xff, 0x66);
+    font_draw_string_color(hx + 100, hy, "dial", 0x00, 0xff, 0x66);
     font_set_font(menu_font[0]);
     font_draw_string_color(hx + 155, hy, "A=", 0x00, 0xee, 0xff);
     font_set_font(menu_font[1]);
@@ -3132,6 +3166,14 @@ void menu_draw_bookmarks_sel(int selected) {
     font_draw_string_color(hx + 335, hy, "N=", 0x00, 0xee, 0xff);
     font_set_font(menu_font[1]);
     font_draw_string_color(hx + 355, hy, "notes", 0x00, 0xff, 0x66);
+    font_set_font(menu_font[0]);
+    font_draw_string_color(hx + 410, hy, "+=", 0x00, 0xee, 0xff);
+    font_set_font(menu_font[1]);
+    font_draw_string_color(hx + 430, hy, "add current", 0x00, 0xff, 0x66);
+    font_set_font(menu_font[0]);
+    font_draw_string_color(hx + 545, hy, "Esc=", 0x00, 0xee, 0xff);
+    font_set_font(menu_font[1]);
+    font_draw_string_color(hx + 585, hy, "back", 0x00, 0xff, 0x66);
   }
 
   menu_dirty = SDL_TRUE;
@@ -3292,10 +3334,10 @@ void menu_show_help(const char *filename) {
       char *line = lines[scroll + i];
       if (strstr(line, "===") || strstr(line, "---")) {
         font_draw_string_color(lx, ty + i * 14, line, 0x00, 0xee, 0xff);
-      } else if (line[0] == ' ' && line[1] == ' ' && line[2] != ' ' && strlen(line) > 3 &&
-                 (strstr(line, "CGTERM") || strstr(line, "KEYBOARD") || strstr(line, "MODIFIER") ||
-                  strstr(line, "FILE") || strstr(line, "C*BASE") || strstr(line, "ANSI") ||
-                  strstr(line, "TIPS"))) {
+      } else if (scroll + i + 1 < num_lines &&
+                 (strncmp(lines[scroll + i + 1], "  ---", 5) == 0 ||
+                  strncmp(lines[scroll + i + 1], "  ===", 5) == 0)) {
+        /* a heading is the line above an underline, whatever it says */
         font_draw_string_color(lx, ty + i * 14, line, 0xff, 0x40, 0x80);
       } else {
         font_draw_string_color(lx, ty + i * 14, line, 0x60, 0x80, 0xff);
@@ -3322,7 +3364,7 @@ void menu_show_help(const char *filename) {
         case SDLK_UP: if (scroll > 0) scroll--; break;
         case SDLK_DOWN: if (scroll < num_lines - visible) scroll++; break;
         case SDLK_PAGEUP: scroll -= visible; if (scroll < 0) scroll = 0; break;
-        case SDLK_PAGEDOWN: scroll += visible; if (scroll > num_lines - visible) scroll = num_lines - visible; break;
+        case SDLK_PAGEDOWN: scroll += visible; if (scroll > num_lines - visible) scroll = num_lines - visible; if (scroll < 0) scroll = 0; break;
         case SDLK_HOME: scroll = 0; break;
         case SDLK_END: scroll = num_lines - visible; if (scroll < 0) scroll = 0; break;
         default: break;
@@ -3584,7 +3626,7 @@ int menu_choose_list(const char *title, const char **items, int count, int initi
       font_set_font(menu_font[1]);
       font_draw_string_color(lx, ty, "[ ", 0x00, 0xee, 0xff);
       font_draw_string_color(lx + 20, ty, title, 0xff, 0x40, 0x80);
-      font_draw_string_color(lx + 20 + (int)strlen(title) * 12, ty, " ]", 0x00, 0xee, 0xff);
+      font_draw_string_color(lx + 20 + (int)strlen(title) * 10, ty, " ]", 0x00, 0xee, 0xff);
       font_set_font(menu_font[0]);
       for (i = 0; i < rows && top + i < count; i++) {
         int y = ty + 32 + i * 16;
@@ -3597,7 +3639,7 @@ int menu_choose_list(const char *title, const char **items, int count, int initi
           font_draw_string_color(lx, y, line, 0x00, 0xff, 0x66);
         }
       }
-      font_draw_string_color(lx, menu_height - 30, "Up/Down, Enter selects, Esc backs out", 0x60, 0x80, 0xff);
+      font_draw_string_color(lx, menu_height - 30, "Up/Down move, Enter selects, Esc goes back", 0x60, 0x80, 0xff);
       menu_dirty = SDL_TRUE;
       menu_show();
       gfx_vbl();
@@ -3692,7 +3734,7 @@ int menu_options(const char *capture_state) {
       menu_opt_row(lx, yy, "W", "Window scaling", cfg_smoothscale ? "smooth (fill)" : "crisp (zoom)", OPTV_NUM); yy += line_h;
       menu_opt_row(lx, yy, "M", "Macros", "edit / send", OPTV_ACT); yy += line_h;
       font_set_font(menu_font[0]);
-      font_draw_string_color(lx, menu_height - 30, "Press a key to change, Esc to back", 0x60, 0x80, 0xff);
+      font_draw_string_color(lx, menu_height - 30, "Press a key to change, Esc to go back", 0x60, 0x80, 0xff);
       menu_dirty = SDL_TRUE;
       menu_show();
       gfx_vbl();

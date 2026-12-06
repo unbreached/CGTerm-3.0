@@ -324,6 +324,9 @@ int gfx_init(int fullscreen, char *appname) {
     return(1);
   }
   atexit(SDL_Quit);
+  /* nothing uses the mouse position; without this a mouse moving over the
+   * window fills the event queue and delays or drops key presses */
+  SDL_EventState(SDL_MOUSEMOTION, SDL_IGNORE);
   vidinfo = SDL_GetVideoInfo();
   if ((gfx_bpp = vidinfo->vfmt->BitsPerPixel) < 15) {
     gfx_bpp = 16;
@@ -642,6 +645,8 @@ void gfx_conv_screen_to_pet(unsigned char *chars, unsigned char *colors, unsigne
 }
 
 
+int gfx_savescreen_failed = 0;   /* set by the last gfx_savescreen() */
+
 void gfx_savescreen(char *filename) {
   unsigned char converted[256 * 3 + 1];   /* room for any column count */
   FILE *f_screen;
@@ -666,8 +671,10 @@ void gfx_savescreen(char *filename) {
           converted, &lastcolor, &reverse, row == 24 ? 0 : 1, cfg_columns);
         fputs((const char *)converted, f_screen);
       }
-      fclose(f_screen);
+      gfx_savescreen_failed = (ferror(f_screen) != 0);
+      if (fclose(f_screen) != 0) gfx_savescreen_failed = 1;
     } else {
+      gfx_savescreen_failed = 1;
       printf("Couldn't open %s for writing\n", fpath);
     }
   }
