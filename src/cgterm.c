@@ -92,15 +92,6 @@ static void term_msg(int colour, const char *text) {
   }
 }
 
-static void term_newline(void) {
-  if (cfg_termmode == 1) {
-    ansi_out('\r');
-    ansi_out('\n');
-  } else {
-    ffd2(0x0d);
-  }
-}
-
 void print_net_status(int code, char *message) {
   if (code == 2) {
     term_msg(0, message);
@@ -510,8 +501,8 @@ int main(int argc, char *argv[]) {
     was_connected = net_connected();
 
     if (c == -2) {
-      term_newline();
-      term_msg(0, "Disconnected!");
+      /* no on-screen message: it scrolled full-screen art (the window
+       * title already shows the disconnect) */
       login_abort();
       /* -r N / reconnect = N: redial N seconds after ANY drop, not only when
        * the drop happened within N seconds of the last attempt. Hanging up
