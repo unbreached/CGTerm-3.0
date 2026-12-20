@@ -16,6 +16,7 @@ const char *signal_track(void);
 void signal_track_stop(void);
 void signal_track_volume(void);
 void signal_library(int restore);
+void signal_releases(void);
 void signal_vice(void);
 void signal_ultimate(const char *dir, const char *name);
 void signal_notes(const char *name, const char *host, int port);

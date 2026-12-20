@@ -103,6 +103,7 @@ enum {
   START_ART,
   HELP_VIEW,
   ABOUT_APP,
+  APP_RELEASES,
   QUIT_APP,
   TOOLCOUNT
 };
@@ -116,10 +117,10 @@ static int tool_group(int item) {
 }
 enum { NEW_IMAGE, BROWSE_DISKS, UNMOUNT, LOAD_SEQ, POST_SEQ, SAVE_SEQ, CHECK_LINK, FILECOUNT };
 static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_u, SDLK_l, SDLK_p, SDLK_s, SDLK_c};
-static const SDLKey tool_keys[TOOLCOUNT] = {SDLK_d, SDLK_t,       SDLK_r,        SDLK_UNKNOWN, SDLK_x,
-                                            SDLK_i, SDLK_k,       SDLK_m,        SDLK_c,       SDLK_v,
-                                            SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN,  SDLK_UNKNOWN, SDLK_b,
-                                            SDLK_w, SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
+static const SDLKey tool_keys[TOOLCOUNT] = {
+    SDLK_d, SDLK_t, SDLK_r,       SDLK_UNKNOWN,  SDLK_x,       SDLK_i,       SDLK_k,
+    SDLK_m, SDLK_c, SDLK_v,       SDLK_a,        SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_UNKNOWN,
+    SDLK_b, SDLK_w, SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_q};
 static const int top_tabs[] = {DIRECTORY, SESSION, FILES, SETTINGS};
 enum { TOP_TABS = sizeof top_tabs / sizeof top_tabs[0] };
 enum { ALL_BOARDS, FAVORITES, FIRST_PLATFORM, CALLS = 6, FILTER_COUNT };
@@ -235,6 +236,8 @@ static const char *tool_name(int i) {
     return T("Stop macro or SEQ", "Stoppa makro eller SEQ", "Makro oder SEQ stoppen");
   case START_ART:
     return T("Classic startup screen", "Klassisk startskärm", "Klassischer Startbildschirm");
+  case APP_RELEASES:
+    return T("Check for updates", "Sök efter uppdateringar", "Nach Updates suchen");
   case HELP_VIEW:
     return T("Help", "Hjälp", "Hilfe");
   case ABOUT_APP:
@@ -3036,7 +3039,7 @@ static int choose_command(void) {
   const char *labels[LIMIT];
   char names[LIMIT][132];
   int views[LIMIT], rows[LIMIT], count = 0;
-  const char *boards[] = {tab_name(DIRECTORY), T("Gallery", "Galleri", "Galerie"),
+  const char *boards[] = {T("List view", "Listvy", "Listenansicht"), T("Gallery", "Galleri", "Galerie"),
                           T("Add board", "Ny BBS", "Neues Board")};
   for (int view = DIRECTORY; view <= SETTINGS; ++view) {
     if (view == HISTORY) continue;
@@ -3552,6 +3555,8 @@ void orbit_show(void) {
           signal_help();
         else if (selected == ABOUT_APP)
           signal_about();
+        else if (selected == APP_RELEASES)
+          signal_releases();
         else if (selected == SEND_MACRO) {
           macros = done = 1;
         } else {

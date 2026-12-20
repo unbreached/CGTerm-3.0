@@ -11,6 +11,7 @@
 #include "sound.h"
 #include "music.h"
 #include "library.h"
+#include "releases.h"
 #include "diskimage.h"
 #include "fileselector.h"
 extern FileSelector *fsel;
@@ -732,6 +733,25 @@ int main(int argc, char **argv) {
   assert(mkdtemp(home) && !setenv("HOME", home, 1));
 #endif
   cfg_signal_profile = 1;
+  {
+    const char feed[] = "<feed xmlns='test'>"
+                        "<id>tag:github.com,2008:Repository/2/v3.1.0-beta.12</id>"
+                        "<id>tag:github.com,2008:Repository/2/v3.1.0-beta.2</id>"
+                        "<id>tag:github.com,2008:Repository/2/v3.0.10</id>"
+                        "<id>tag:github.com,2008:Repository/2/v3.0.9</id>"
+                        "<id>tag:github.com,2008:Repository/2/v3.7.0/other</id>"
+                        "<id>tag:github.com,2008:Repository/2/v999999.0.0</id></feed>";
+    Releases result;
+    assert(releases_parse(feed, "3.0.9", &result) && result.newer_beta && result.newer_stable);
+    assert(!strcmp(result.stable, "3.0.10") && !strcmp(result.beta, "3.1.0-beta.12"));
+    assert(releases_parse(feed, "3.1.0", &result) && !result.newer_beta && !result.newer_stable);
+    assert(releases_parse(feed, "3.0.10-beta.4", &result) && result.newer_stable);
+    assert(!releases_parse("<feed a><id>v99.1.0</id></feed>", "1.2.3", &result));
+    assert(
+        !releases_parse("<feed a><id>tag:github.com,2008:Repository/1/v9.0.0</id>", "1.0.0", &result));
+    assert(!releases_parse(feed, "3.0.1-beta.0", &result));
+    puts("Signal: numeric stable and beta comparisons, malformed and truncated feeds passed");
+  }
   assert(!cfg_init(argv[0]));
   cfg_zoom = argc > 1 ? 3 : 2;
   cfg_columns = 40;
@@ -860,6 +880,19 @@ int main(int argc, char **argv) {
     assert(hit(750, 43) == EXIT && hit(903, 23) == EXIT);
   }
   cfg_language = 0;
+  if (getenv("CGTERM_TEST_RELEASE_FEED")) {
+    Releases found;
+    ReleaseCheck *request = releases_start();
+    assert(request);
+    int status;
+    while (!(status = releases_poll(request, &found)))
+      SDL_Delay(20);
+    assert(status > 0 && found.stable[0]);
+    printf("Signal: read-only release check passed, stable %s beta %s\n", found.stable, found.beta);
+    releases_free(request);
+  }
+  key(SDLK_ESCAPE, 0);
+  signal_releases();
   {
     filter();
     switch_tab(DIRECTORY);

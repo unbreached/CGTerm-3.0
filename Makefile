@@ -160,6 +160,7 @@ TERM_SRCS := \
 	board_tabs.c \
 	replay.c \
 	library.c \
+	releases.c \
 	orbit.c \
 	xfer.c \
 	xmodem.c \
