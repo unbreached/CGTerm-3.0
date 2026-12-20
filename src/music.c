@@ -42,22 +42,19 @@ int music_init(void) {
 
 int music_play(const char *filename) {
   if (!music_initok) return 1;
-  if (current_music) {
-    Mix_HaltMusic();
-    Mix_FreeMusic(current_music);
-    current_music = NULL;
-  }
-  current_music = Mix_LoadMUS(filename);
-  if (!current_music) {
+  /* Keep the active tune if a replacement cannot be decoded. */
+  Mix_Music *next = Mix_LoadMUS(filename);
+  if (!next) {
     printf("Couldn't load music %s: %s\n", filename, Mix_GetError());
     return 1;
   }
-  if (Mix_PlayMusic(current_music, -1) < 0) {
+  if (Mix_PlayMusic(next, -1) < 0) {
     printf("Couldn't play music: %s\n", Mix_GetError());
-    Mix_FreeMusic(current_music);
-    current_music = NULL;
+    Mix_FreeMusic(next);
     return 1;
   }
+  if (current_music) Mix_FreeMusic(current_music);
+  current_music = next;
   return 0;
 }
 

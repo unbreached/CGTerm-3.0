@@ -252,8 +252,8 @@ static int picker_match(const char *item, const char *filter) {
   return 0;
 }
 
-int signal_choose(const char *title, const char *hint, const char *const *items, int count,
-                  const char *confirm) {
+static int choose_items(const char *title, const char *hint, const char *const *items, int count,
+                        const char *confirm, int first_folder) {
   enum { VISIBLE = 7 };
   char query[96] = "", number[40];
   int selected = 0, first = 0, result = -1;
@@ -277,7 +277,10 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
       int hot = area(FIRST + j - first, 84, y, 792, 42);
       if (active || hot) rect(84, y, 792, 42, 4, active ? SELECTED : SUBTLE);
       if (active) rect(84, y, 3, 42, 0, ACCENT);
-      label(103, y + 21, items[matches[j]], 15, active ? CODE : MONO, active ? ACCENT : INK, 729);
+      int folder = matches[j] >= first_folder;
+      if (folder) icon(102, y + 11, FOLDER, PEACH);
+      label(folder ? 136 : 103, y + 21, items[matches[j]], 15, active ? CODE : MONO,
+            active ? ACCENT : INK, folder ? 696 : 729);
       if (active) icon(841, y + 11, ENTER, ACCENT);
     }
     if (!n) label(104, 221, T("No matches", "Inga träffar", "Keine Treffer"), 16, UI, DIM, 690);
@@ -306,6 +309,11 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
   }
   free(matches);
   return result;
+}
+
+int signal_choose(const char *title, const char *hint, const char *const *items, int count,
+                  const char *confirm) {
+  return choose_items(title, hint, items, count, confirm, count);
 }
 
 static const char *invalid(void) {
@@ -879,18 +887,156 @@ void signal_track_volume(void) {
   if (*local_track) music_set_volume((radio_info().volume * 128 + 50) / 100);
 }
 
+enum { NO_TUNE, TRACKER, SID_TUNE };
+static int tune_kind(const char *name) {
+  if (!name || strpbrk(name, "/\\:\r\n\"")) return NO_TUNE;
+  const char *ext = strrchr(name, '.');
+  if (!ext) return NO_TUNE;
+  if (!SDL_strcasecmp(ext, ".sid")) return SID_TUNE;
+  return !SDL_strcasecmp(ext, ".mod") || !SDL_strcasecmp(ext, ".xm") || !SDL_strcasecmp(ext, ".it") ||
+                 !SDL_strcasecmp(ext, ".s3m")
+             ? TRACKER
+             : NO_TUNE;
+}
+
+static int play_tune(const char *folder, const char *name) {
+  int type = tune_kind(name);
+  if (!type) return 0;
+  char path[640];
+  struct stat st;
+  int n = snprintf(path, sizeof path, "%s/%s", folder, name);
+  if (n <= 0 || n >= (int)sizeof path || stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
+      st.st_size > 16 * 1024 * 1024)
+    return 0;
+  if (type == SID_TUNE) {
+    if (!vice_start_sid(folder, name)) return 0;
+    signal_track_stop();
+    radio_stop();
+    return 1;
+  }
+  int volume = (radio_info().volume * 128 + 50) / 100;
+  if (!music_init_terminal(volume) || !music_play_local(path)) return 0;
+  radio_stop();
+  snprintf(local_track, sizeof local_track, "%s", name);
+  signal_track_volume();
+  radio_monitor_local(1);
+  return 1;
+}
+
+/* Use a private path while a disk or a transfer selector is open underneath.
+ * The selected directory is remembered only for this process. */
+enum { MUSIC_CANCEL, MUSIC_PLAYING, MUSIC_VSID, MUSIC_BAD_FILE, MUSIC_BAD_SID, MUSIC_BAD_DIR };
+
+static Dir *music_listing(const char *path) {
+  struct stat st;
+  if (!path || !*path || stat(path, &st) || !S_ISDIR(st.st_mode)) return NULL;
+  Dir *list = dir_read(path);
+  if (list && (list->blocksfree >= 0 || list->numentries > 999997)) {
+    dir_free(list);
+    return NULL;
+  }
+  return list;
+}
+
+/* Literal directory entries may themselves start with ~ or brackets. */
+static int music_subfolder(char next[256], const char *entry) {
+#ifdef WINDOWS
+  if (strlen(entry) == 5 && entry[0] == '[' && entry[2] == ':' && entry[4] == ']')
+    return cfg_change_dir(next, entry);
+  const char sep = '\\';
+#else
+  const char sep = '/';
+#endif
+  size_t base = strlen(next), len = strlen(entry);
+  int join = base && next[base - 1] != sep;
+  if (base + join + len >= 256) return 0;
+  if (join) next[base++] = sep;
+  memcpy(next + base, entry, len + 1);
+  return 1;
+}
+
+static int choose_music(void) {
+  static char folder[256];
+  Dir *list = music_listing(folder);
+  if (!list) {
+    snprintf(folder, sizeof folder, "%s", cfg_dldir);
+    list = music_listing(folder);
+  }
+  if (!list && cfg_homedir && strlen(cfg_homedir) < sizeof folder) {
+    strcpy(folder, cfg_homedir);
+    list = music_listing(folder);
+  }
+  while (list) {
+    enum { UP, HOME_DIR, DOWNLOADS, SONGS };
+    const char **names = calloc(list->numentries + SONGS, sizeof *names);
+    if (!names) {
+      dir_free(list);
+      break;
+    }
+    names[UP] = T("[..]  Parent folder", "[..]  En nivå upp", "[..]  Übergeordneter Ordner");
+    names[HOME_DIR] = T("[~]   Home", "[~]   Hem", "[~]   Benutzerordner");
+    names[DOWNLOADS] = T("[DL]  Downloads", "[DL]  Hämtade filer", "[DL]  Downloads");
+    int n = SONGS;
+    for (DirEntry *e = list->firstentry; e && n < list->numentries + SONGS; e = e->next)
+      if (!e->pseudo && e->type != T_DIR && tune_kind(e->name)) names[n++] = e->name;
+    int folders = n;
+    for (DirEntry *e = list->firstentry; e && n < list->numentries + SONGS; e = e->next) {
+      if (e->pseudo || e->type != T_DIR || !e->name || path_is_disk_image(e->name)) continue;
+      names[n++] = e->name;
+    }
+    int pick = choose_items(T("Open music file", "Öppna musikfil", "Musikdatei öffnen"), folder, names,
+                            n, T("Open", "Öppna", "Öffnen"), folders);
+    int result = MUSIC_CANCEL;
+    if (pick >= SONGS && pick < folders) {
+      int sid = tune_kind(names[pick]) == SID_TUNE;
+      int ok = play_tune(folder, names[pick]);
+      result = sid ? (ok ? MUSIC_VSID : MUSIC_BAD_SID) : (ok ? MUSIC_PLAYING : MUSIC_BAD_FILE);
+    } else if (pick >= 0) {
+      char next[sizeof folder];
+      strcpy(next, folder);
+      int valid;
+      if (pick == UP)
+        valid = cfg_change_dir(next, "..");
+      else if (pick >= folders)
+        valid = music_subfolder(next, names[pick]);
+      else {
+        const char *target = pick == HOME_DIR ? cfg_homedir : cfg_dldir;
+        valid = target && strlen(target) < sizeof next;
+        if (valid) strcpy(next, target);
+      }
+      result = MUSIC_BAD_DIR;
+      if (valid) {
+        Dir *another = music_listing(next);
+        if (another) {
+          free(names);
+          dir_free(list);
+          list = another;
+          strcpy(folder, next);
+          continue;
+        }
+      }
+    }
+    free(names);
+    dir_free(list);
+    return result;
+  }
+  return MUSIC_BAD_DIR;
+}
+
 void signal_radio(void) {
-  enum { COPY_URL = 4, MUTE, CHANNEL = 40 };
+  enum { COPY_URL = 4, MUTE, OPEN_MUSIC, CHANNEL = 40, LOCAL = RADIO_STATIONS };
   static const char *names[RADIO_STATIONS] = {"Chiptune", "C64 SID", "Amiga MOD", "DOS"};
-  int selected = radio_info().station, failed = 0, copied = 0;
+  int selected = *local_track ? LOCAL : radio_info().station, failed = 0, copied = 0;
+  const char *message = NULL;
   while (start("BBS Radio")) {
     RadioInfo r = radio_info();
     int live = r.state == RADIO_LIVE, on = live || r.state == RADIO_BUFFERING;
-    int switching = on && selected != r.station;
-    const RadioStation *station = &stations[selected];
-    for (int i = 0; i < RADIO_STATIONS; i++) {
-      int x = 174 + i * 155, hot = area(CHANNEL + i, x, 117, 147, 40), active = i == selected;
-      panel(x, 117, 147, 40, 6,
+    int local = !!*local_track, files = selected == LOCAL;
+    int switching = (on && selected != r.station) || (local && !files);
+    const RadioStation *station = files ? NULL : &stations[selected];
+    for (int i = 0; i <= LOCAL; i++) {
+      int x = 174 + i * 124, hot = area(CHANNEL + i, x, 117, 116, 40), active = i == selected;
+      panel(x, 117, 116, 40, 6,
             active ? ACCENT
             : hot  ? MINT
                    : EDGE,
@@ -898,47 +1044,65 @@ void signal_radio(void) {
             : hot  ? SUBTLE
                    : BASE);
       char n[] = {'1' + i, 0};
-      L(x + 12, 137, n, 14, CODE, active ? ACCENT : SOFT);
-      label(x + 32, 137, names[i], 15, BOLD, active ? ACCENT : INK, 98);
-      if (on && i == r.station) rect(x + 130, 133, 7, 7, 4, MINT);
+      L(x + 8, 137, n, 14, CODE, active ? ACCENT : SOFT);
+      label(x + 26, 137, i == LOCAL ? T("Local", "Lokalt", "Lokal") : names[i], 14, BOLD,
+            active ? ACCENT : INK, 87);
+      if ((on && i == r.station) || (local && i == LOCAL)) rect(x + 16, 153, 84, 3, 0, MINT);
     }
-    L(174, 184, station->name, 21, BOLD, INK);
-    right(786, 184, "MP3  /  HTTPS", 14, MONO, DIM);
-    label(174, 220, station->url, 14, MONO, MINT, 482);
-    int hot = area(COPY_URL, 662, 202, 124, 36);
-    panel(662, 202, 124, 36, 6, hot ? ACCENT : EDGE, SUBTLE);
-    const char *copy = copied > 0   ? T("Copied", "Kopierad", "Kopiert")
-                       : copied < 0 ? T("Copy failed", "Misslyckades", "Fehler")
-                                    : T("Copy URL", "Kopiera URL", "URL kopieren");
-    L(724 - measure(copy, 14, BOLD) / 2, 220, copy, 14, BOLD,
-      copied > 0   ? ACCENT
-      : copied < 0 ? RED
-                   : INK);
-    L(174, 257,
-      T("Playback shares your IP address and player ID with the station.",
-        "Vid uppspelning ser stationen din IP-adress och spelarens namn.",
-        "Der Sender sieht beim Abspielen Ihre IP-Adresse und den Playernamen."),
-      15, UI, DIM);
-    L(174, 278,
-      T("CGTerm sends no BBS data or logins.", "CGTerm skickar inga BBS-data eller inloggningar.",
-        "CGTerm sendet keine BBS- oder Anmeldedaten."),
-      15, UI, DIM);
+    if (files) {
+      L(174, 184, T("Music files", "Musikfiler", "Musikdateien"), 21, BOLD, INK);
+      L(174, 220, "MOD   XM   S3M   IT   SID", 16, CODE, MINT);
+      L(174, 257,
+        T("Tracker modules play here. SID files open in VSID.",
+          "Moduler spelas här. SID-filer öppnas i VSID.",
+          "Module spielen hier. SID-Dateien öffnen sich in VSID."),
+        15, UI, DIM);
+      L(174, 278,
+        T("For SID, install VSID alongside VICE.", "För SID, installera VSID bredvid VICE.",
+          "Für SID bitte VSID neben VICE installieren."),
+        15, UI, DIM);
+    } else {
+      L(174, 184, station->name, 21, BOLD, INK);
+      right(786, 184, "MP3  /  HTTPS", 14, MONO, DIM);
+      label(174, 220, station->url, 14, MONO, MINT, 482);
+      int hot = area(COPY_URL, 662, 202, 124, 36);
+      panel(662, 202, 124, 36, 6, hot ? ACCENT : EDGE, SUBTLE);
+      const char *copy = copied > 0   ? T("Copied", "Kopierad", "Kopiert")
+                         : copied < 0 ? T("Copy failed", "Misslyckades", "Fehler")
+                                      : T("Copy URL", "Kopiera URL", "URL kopieren");
+      L(724 - measure(copy, 14, BOLD) / 2, 220, copy, 14, BOLD,
+        copied > 0   ? ACCENT
+        : copied < 0 ? RED
+                     : INK);
+      L(174, 257,
+        T("Playback shares your IP address and player ID with the station.",
+          "Vid uppspelning ser stationen din IP-adress och spelarens namn.",
+          "Der Sender sieht beim Abspielen Ihre IP-Adresse und den Playernamen."),
+        15, UI, DIM);
+      L(174, 278,
+        T("CGTerm sends no BBS data or logins.", "CGTerm skickar inga BBS-data eller inloggningar.",
+          "CGTerm sendet keine BBS- oder Anmeldedaten."),
+        15, UI, DIM);
+    }
     panel(174, 302, 612, 120, 4, SELECT_EDGE, BASE);
     copper(174, 302, 612, VIOLET);
-    int error = failed || r.state == RADIO_ERROR;
-    const char *state = error  ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
-                        : live ? "LIVE"
-                        : on   ? T("Buffering", "Buffrar", "Puffern")
-                               : T("Stopped", "Stoppad", "Gestoppt");
-    L(190, 324, state, 14, CODE, error ? RED : live ? ACCENT : SOFT);
-    right(768, 324, stations[on || r.state == RADIO_ERROR ? r.station : selected].host, 14, MONO, MINT);
+    int error = failed || (!files && r.state == RADIO_ERROR);
+    const char *state = error   ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
+                        : local ? T("Playing", "Spelar", "Wiedergabe")
+                        : live  ? "LIVE"
+                        : on    ? T("Buffering", "Buffrar", "Puffern")
+                                : T("Stopped", "Stoppad", "Gestoppt");
+    L(190, 324, state, 14, CODE, error ? RED : live || local ? ACCENT : SOFT);
+    const RadioStation *display = on || error ? &stations[r.station] : station;
+    right(768, 324, local || !display ? T("LOCAL", "LOKALT", "LOKAL") : display->host, 14, MONO, MINT);
     label(190, 352,
-          live && *r.title ? r.title
-          : on             ? stations[r.station].name
-                           : station->name,
+          local              ? local_track
+          : live && *r.title ? r.title
+          : display          ? display->name
+                             : T("Choose a music file", "Välj en musikfil", "Musikdatei auswählen"),
           17, BOLD, INK, 580);
     draw_spectrum(190, 364, 580, 45);
-    hot = area(MUTE, 174, 438, 125, 48);
+    int hot = area(MUTE, 174, 438, 125, 48);
     icon(174, 451, r.volume ? SPEAKER : MUTED, hot ? INK : ACCENT);
     L(202, 461, T("Volume", "Volym", "Lautstärke"), 16, BOLD, INK);
     char vol[12];
@@ -955,25 +1119,49 @@ void signal_radio(void) {
         : error     ? T("Stream unavailable. Retry or select another station.",
                         "Strömmen är inte tillgänglig. Försök igen eller byt station.",
                         "Stream nicht verfügbar. Erneut versuchen oder Sender wechseln.")
-        : on && !r.volume
+        : (on || local) && !r.volume
             ? T("Muted. Press M for sound.", "Tyst. Tryck M för ljud.", "Stumm. M für Ton.")
-        : cfg_sound || on
+        : cfg_sound || on || files || local
             ? T("1-4  Station      Left / Right  Volume      M  Mute      Esc  Back",
                 "1-4  Station      Vänster / höger  Volym      M  Tyst      Esc  Tillbaka",
                 "1-4  Sender      Links / rechts  Lautstärke      M  Stumm      Esc  Zurück")
             : T("Play starts the radio only. Terminal sounds stay off.",
                 "Spela startar bara radion. Terminalljud är avstängda.",
                 "Wiedergabe startet nur das Radio. Terminaltöne bleiben aus.");
-    buttons(hint,
-            switching ? T("Switch station", "Byt station", "Sender wechseln")
-            : on      ? T("Stop radio", "Stoppa radio", "Radio stoppen")
-                      : T("Play radio", "Spela radio", "Radio starten"),
+    const char *open_label = T("[O] Open music file", "[O] Öppna musikfil", "[O] Musikdatei öffnen");
+    buttons(message ? message : hint,
+            files       ? (local ? T("Stop file", "Stoppa fil", "Datei stoppen") : open_label)
+            : switching ? T("Switch station", "Byt station", "Sender wechseln")
+            : on        ? T("Stop radio", "Stoppa radio", "Radio stoppen")
+                        : T("Play radio", "Spela radio", "Radio starten"),
             0);
+    if (!files || local) button(OPEN_MUSIC, 311, 251, open_label, SUBTLE);
     SDL_keysym key;
-    int id = form_event(&key, on);
+    int id = form_event(&key, on || local);
     if (id == GO_BACK) return;
-    if (id == SAVE || key.sym == SDLK_SPACE) {
-      if (on && !switching)
+    int activate = id == SAVE || key.sym == SDLK_SPACE;
+    if (id || key.sym != SDLK_UNKNOWN) message = NULL;
+    if (id == OPEN_MUSIC || key.sym == SDLK_o || (activate && files && !local)) {
+      int result = choose_music();
+      if (result == MUSIC_CANCEL) continue;
+      failed = copied = 0;
+      if (result == MUSIC_PLAYING || result == MUSIC_VSID) selected = LOCAL;
+      if (result == MUSIC_VSID)
+        message = T("Opened in VSID.", "Öppnad i VSID.", "In VSID geöffnet.");
+      else if (result == MUSIC_BAD_SID)
+        message = T("Could not start SID. Check VSID and VICE.",
+                    "Kunde inte spela SID. Kontrollera VSID och VICE.",
+                    "SID-Start fehlgeschlagen. VSID und VICE prüfen.");
+      else if (result == MUSIC_BAD_DIR)
+        message = T("Cannot open folder.", "Kan inte öppna mappen.", "Ordner nicht verfügbar.");
+      else if (result == MUSIC_BAD_FILE)
+        message = T("Cannot play this module. Maximum size is 16 MB.",
+                    "Kan inte spela modulen. Högsta storlek är 16 MB.",
+                    "Modul nicht abspielbar. Maximal 16 MB.");
+    } else if (activate) {
+      if (files)
+        signal_track_stop();
+      else if (on && !switching)
         radio_stop();
       else if (!music_init_terminal(cfg_sound ? cfg_musicvolume : 0) ||
                SDL_GetAudioStatus() != SDL_AUDIO_PLAYING)
@@ -982,11 +1170,12 @@ void signal_radio(void) {
         signal_track_stop();
         failed = !radio_start(selected);
       }
-    } else if (id == COPY_URL || (key.sym == SDLK_c && key.mod & (KMOD_CTRL | KMOD_META))) {
+    } else if (station &&
+               (id == COPY_URL || (key.sym == SDLK_c && key.mod & (KMOD_CTRL | KMOD_META)))) {
       copied = clipboard_copy_text(station->url) ? 1 : -1;
     } else if (id == MUTE || key.sym == SDLK_m)
       radio_toggle_mute();
-    else if (id >= CHANNEL || (key.sym >= SDLK_1 && key.sym <= SDLK_4)) {
+    else if (id >= CHANNEL || (key.sym >= SDLK_1 && key.sym <= SDLK_5)) {
       selected = id >= CHANNEL ? id - CHANNEL : (int)key.sym - SDLK_1;
       failed = copied = 0;
     } else if (id >= FIRST)
@@ -995,6 +1184,7 @@ void signal_radio(void) {
       radio_volume(r.volume - 5);
     else if (key.sym == SDLK_RIGHT || key.sym == SDLK_UP)
       radio_volume(r.volume + 5);
+    if (local && r.volume != radio_info().volume) signal_track_volume();
   }
 }
 
@@ -1673,48 +1863,16 @@ static int read_selected_entry(DirEntry *file, unsigned char **data) {
   di_free_image(di);
   return n;
 }
-enum { NO_TUNE, TRACKER, SID_TUNE };
 static int tune_type(FileSelector *fs) {
   DirEntry *file = selected_media(fs);
-  if (!file || fs->dir->blocksfree >= 0 || file->type == T_DIR || strpbrk(file->name, "/\\:\r\n\""))
-    return NO_TUNE;
-  const char *ext = strrchr(file->name, '.');
-  if (!ext) return NO_TUNE;
-  if (!SDL_strcasecmp(ext, ".sid")) return SID_TUNE;
-  return !SDL_strcasecmp(ext, ".mod") || !SDL_strcasecmp(ext, ".xm") || !SDL_strcasecmp(ext, ".it") ||
-                 !SDL_strcasecmp(ext, ".s3m")
-             ? TRACKER
-             : NO_TUNE;
-}
-
-static int play_tune(FileSelector *fs) {
-  int type = tune_type(fs);
-  if (!type) return 0;
-  const DirEntry *file = selected_media(fs);
-  char path[640];
-  struct stat st;
-  int n = snprintf(path, sizeof path, "%s/%s", fs->path, file->name);
-  if (n <= 0 || n >= (int)sizeof path || stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
-      st.st_size > 16 * 1024 * 1024)
-    return 0;
-  if (type == SID_TUNE) {
-    if (!vice_start_sid(fs->path, file->name)) return 0;
-    signal_track_stop();
-    radio_stop();
-    return 1;
-  }
-  if (!music_init_terminal(64) || !music_play_local(path)) return 0;
-  radio_stop();
-  snprintf(local_track, sizeof local_track, "%s", file->name);
-  signal_track_volume();
-  radio_monitor_local(1);
-  return 1;
+  if (!file || fs->dir->blocksfree >= 0 || file->type == T_DIR) return NO_TUNE;
+  return tune_kind(file->name);
 }
 
 static void open_tune(void) {
   int type = tune_type(fsel);
   if (!type) return;
-  if (!play_tune(fsel))
+  if (!play_tune(fsel->path, selected_media(fsel)->name))
     menu_draw_message_timed(
         type == SID_TUNE
             ? T("VSID not found. Check the VICE installation.", "VSID saknas. Kontrollera VICE.",
@@ -2734,16 +2892,17 @@ void signal_help(void) {
        {"F4", T("File transfers", "Filöverföring", "Dateitransfer")},
        {"F5", T("Language, keyboard, CRT and devices", "Språk, tangentbord, CRT och enheter",
                 "Sprache, Tastatur, CRT und Geräte")},
+       {"F11", T("Updates and startup check", "Uppdateringar och startkontroll",
+                 "Updates und Prüfung beim Start")},
        {"F8  O", T("Classic Options menu", "Klassiska alternativ", "Klassische Optionen")},
-       {"K", T("In Tools, test the PETSCII keyboard", "I Verktyg, testa PETSCII-tangentbord",
-               "In Tools die PETSCII-Tastatur testen")},
-       {"M", T("In Tools, send a text macro", "I Verktyg, skicka textmakro",
-               "In Tools ein Textmakro senden")},
+       {"K  /  M", T("Keyboard test / send macro in Tools", "Tangenttest / skicka makro i Verktyg",
+                     "Tastaturtest / Makro in Tools")},
        {"Esc  ?", T("Show this guide", "Visa den här guiden", "Diese Hilfe anzeigen")}},
       {{"B", T("In Tools, open BBS Radio", "Öppna BBS Radio i Verktyg", "BBS Radio in Tools öffnen")},
-       {"1  2  3  4", T("Choose a station in Radio", "Välj radiostation", "Radiosender auswählen")},
-       {"Enter", T("Play, switch or stop the station", "Spela, byt eller stoppa stationen",
-                   "Sender starten, wechseln oder stoppen")},
+       {"1-4  /  Enter", T("Choose a station, then play or stop", "Välj station, spela eller stoppa",
+                           "Sender wählen, starten oder stoppen")},
+       {"5  /  O", T("Local music / Open module or SID", "Lokal musik / Öppna modul eller SID",
+                     "Lokale Musik / Modul oder SID öffnen")},
        {"Left  /  Right", T("Adjust the radio volume", "Ändra radiovolymen", "Lautstärke regeln")},
        {"M  /  Esc", T("Mute or leave Radio playing", "Tysta eller lämna radion på",
                        "Stummschalten oder weiterspielen")},
@@ -2773,8 +2932,8 @@ void signal_help(void) {
                 "Dateien: Modul spielen oder SID öffnen")},
        {"F6", T("In a disk image, open Disk Studio", "I en diskavbild, öppna Disk Studio",
                 "Im Disk-Image Disk Studio öffnen")},
-       {"Space", T("Stage a file for the new disk", "Lägg till fil på den nya disken",
-                   "Datei für Disk-Kopie vormerken")},
+       {T("Drag  /  Space", "Dra  /  Mellanslag", "Ziehen / Leertaste"),
+        T("Copy to the right disk", "Kopiera till höger disk", "Auf die rechte Disk kopieren")},
        {"Enter", T("Save the disk as a new copy", "Spara disken som en ny kopia",
                    "Disk als neue Kopie speichern")},
        {T("Tools", "Verktyg", "Tools"),

@@ -984,7 +984,7 @@ static void header(void) {
   static const int edges[] = {193, 290, 386, 480, 610, 706};
   static const Uint32 colors[] = {ACCENT, VIOLET, PEACH, 0xff9fba, MINT};
   RadioInfo radio = radio_info();
-  int live = radio.state == RADIO_LIVE || radio.state == RADIO_BUFFERING;
+  int live = *signal_track() || radio.state == RADIO_LIVE || radio.state == RADIO_BUFFERING;
   scene_backdrop(0);
   rect(0, 0, 960, 68, 0, 0x15122e);
   rect(0, 66, 960, 1, 0, EDGE);

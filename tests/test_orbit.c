@@ -217,7 +217,15 @@ static void member_checks(int argc, char **argv) {
   snprintf(tune, sizeof tune, "%s/Local tune.sid", folder);
   fp = fopen(tune, "wb");
   assert(fp && fputs("PSID", fp) >= 0 && !fclose(fp));
-  assert(!vice_start_sid(folder, "../bad.sid") && vice_start_sid(folder, "Local tune.sid"));
+  assert(!vice_start_sid(folder, "../bad.sid"));
+  click_at(412, 598); /* Open music file */
+  key(SDLK_s, 's');
+  key(SDLK_i, 'i');
+  key(SDLK_d, 'd');
+  key(SDLK_RETURN, 13);
+  key(SDLK_ESCAPE, 0);
+  signal_radio();
+  assert(fsel->current == 3 && !strcmp(fsel->path, image) && !*signal_track());
   snprintf(log, sizeof log, "%s/vsid.args", folder);
   for (int i = 0; i < 150 && access(log, F_OK); ++i)
     SDL_Delay(10);
@@ -1738,6 +1746,51 @@ int main(int argc, char **argv) {
     music_stop();
     assert(!music_is_playing());
     puts("Signal: local tracker playback and missing media handling passed");
+#ifndef WINDOWS
+    char local[640];
+    snprintf(local, sizeof local, "%s/Media/AA folder/Example.XM", cfg_homedir);
+    FILE *source = fopen(module, "rb"), *dest = fopen(local, "wb");
+    assert(source && dest);
+    for (int c; (c = fgetc(source)) != EOF;)
+      assert(fputc(c, dest) == c);
+    assert(!ferror(source) && !fclose(source) && !fclose(dest));
+    snprintf(local, sizeof local, "%s/Media/AA folder/Broken.it", cfg_homedir);
+    dest = fopen(local, "wb");
+    assert(dest && fputs("not a module", dest) >= 0 && !fclose(dest));
+    key(SDLK_5, '5');
+    key(SDLK_RETURN, 13);
+    key(SDLK_a, 'a');
+    key(SDLK_a, 'a');
+    key(SDLK_RETURN, 13);
+    key(SDLK_x, 'x');
+    key(SDLK_m, 'm');
+    key(SDLK_RETURN, 13);
+    key(SDLK_ESCAPE, 0);
+    signal_radio();
+    assert(!strcmp(signal_track(), "Example.XM") && music_is_playing());
+    int volume = radio_info().volume;
+    key(SDLK_o, 'o');
+    key(SDLK_ESCAPE, 0);
+    key(SDLK_o, 'o');
+    key(SDLK_b, 'b');
+    key(SDLK_r, 'r');
+    key(SDLK_RETURN, 13);
+    key(SDLK_m, 'm');
+    key(SDLK_ESCAPE, 0);
+    signal_radio();
+    assert(!strcmp(signal_track(), "Example.XM") && music_is_playing() && !radio_info().volume);
+    key(SDLK_m, 'm');
+    key(SDLK_RIGHT, 0);
+    key(SDLK_ESCAPE, 0);
+    signal_radio();
+    assert(radio_info().volume == volume + 5);
+    key(SDLK_RETURN, 13);
+    key(SDLK_ESCAPE, 0);
+    signal_radio();
+    assert(!*signal_track() && !music_is_playing());
+    puts("Radio: open SID via VSID, browse folders, XM, failed replacement, cancel, mute, volume and "
+         "stop passed");
+#endif
   }
   {
     static Thumbnail image;
