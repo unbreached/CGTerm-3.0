@@ -287,8 +287,8 @@ void tabs_close(int index) {
   net_close_tab(order[index]);
   for (int i = index; i < count - 1; ++i) order[i] = order[i + 1];
   if (current > index) --current;
-  if (cfg_recovery) tabs_checkpoint();
   --count;
+  if (cfg_recovery) tabs_checkpoint();
   ++revision;
   gfx_status_refresh();
 }

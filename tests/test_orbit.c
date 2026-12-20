@@ -496,8 +496,9 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   key(SDLK_F2, 0); /* unmodified terminal F2 must go to the board */
   assert(!kbd_getkey() && recv(first_peer, data, 3, MSG_WAITALL) == 3 && !memcmp(data, "\033OQ", 3));
 
+  replay_start(SDL_GetTicks());
   modified(SDLK_TAB, KMOD_LCTRL);
-  assert(!kbd_getkey() && tabs_current() == 1 && cfg_port == port && !cfg_termmode);
+  assert(!kbd_getkey() && !replay_active() && tabs_current() == 1 && cfg_port == port && !cfg_termmode);
   assert(rvson && gfx_history_rows == 1 && gfx_0400[82] == cell);
   drain_window_events();
   modified(SDLK_TAB, KMOD_LCTRL | KMOD_LSHIFT);
@@ -672,9 +673,21 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   terminal_click(cross, 657);
   key(SDLK_RETURN, 0);
   assert(!kbd_getkey() && tabs_count() == 4 && cfg_port == active_port);
+  /* The last slot must not be written twice when a background tab closes. */
+  int saved_port = cfg_bookmark_port[0];
+  cfg_bookmark_port[0] = active_port;
+  cfg_recovery = 1;
   terminal_click(cross, 657);
   key(SDLK_y, 'y');
   assert(!kbd_getkey() && tabs_count() == 3 && tabs_current() == 2 && cfg_port == active_port);
+  tabs_recovery_init();
+  int matches = tabs_previous(ids), found = 0;
+  for (int i = 0; i < matches; i++)
+    if (cfg_bookmark_port[ids[i]] == active_port) ++found;
+  assert(found == 1);
+  cfg_bookmark_port[0] = saved_port;
+  cfg_recovery = 0;
+  assert(tabs_checkpoint());
   assert(!setsockopt(peers[1], SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit));
   assert(!recv(peers[1], data, 1, 0));
   close(peers[1]);

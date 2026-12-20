@@ -90,15 +90,12 @@ void replay_record(const Thumbnail *image, Uint32 now) {
 
 void replay_sample(Uint32 now) {
   if (!clip.active || now - clip.last < INTERVAL) return;
-  Thumbnail *image = malloc(sizeof *image);
-  if (!image || !thumbnail_capture(image, SDL_GetVideoSurface()))
+  /* Playback is disabled while recording. Its buffer doubles as our
+   * capture surface, and the first frame always replaces every row. */
+  if (!thumbnail_capture(&clip.output, SDL_GetVideoSurface()))
     replay_stop(now);
   else
-    replay_record(image, now);
-  if (image) {
-    secret_clear(image, sizeof *image);
-    free(image);
-  }
+    replay_record(&clip.output, now);
 }
 
 const Thumbnail *replay_frame(Uint32 elapsed) {
