@@ -14,7 +14,11 @@ Press **Cmd+K** on Mac or **Ctrl+K** on Windows and Linux to find a command. Typ
 
 Open a D64, D71 or D81 and press **F6**. Pick a second image from the same folder and drag programs or text files onto it. Disk Studio shows the remaining blocks as you go. Undo the last eight additions and save a new copy. Both originals stay intact.
 
-Press **F5** on a local MOD, XM, S3M or IT file for a soundtrack while you browse. SID files open in VSID when it is installed beside VICE. The four radio stations are still available, with the station operator shown in the player.
+Choose **Radio → Open music file** or press **O** in Radio. Play local MOD, XM, S3M and IT files with the same volume controls and spectrum display as a stream. **F5** still works in Files. SID files open in VSID when it is installed beside VICE. The four radio stations are still available, with the station operator shown in the player.
+
+### See when a new build is available
+
+The Signal desktop checks GitHub once at launch and highlights **Updates** when a new build appears. Press **F11** to compare the installed, stable and beta versions. You can turn the startup check off here. Downloads and installations are manual.
 
 ### Pick up where you left off
 
@@ -28,7 +32,9 @@ Use the new library backup to take your bookmarks, favorites, thumbnails and dis
 | --- | --- |
 | [Gallery](signal-gallery.png) | Six boards with illustrated placeholders, platform icons and favorite floppies. |
 | [Command search](signal-commands.png) | Search field and keyboard-selectable list of directory and connection commands. |
-| [Disk Studio](signal-studio.png) | RUN ME copied from a D64 to a new D81 with the free block count visible. |
+| [Disk Studio](signal-studio.png) | Dragging READ ME from a D64 onto a highlighted D81 copy with INTRO already added. |
+| [Local music](signal-local.png) | The Radio panel playing an XM module with a live spectrum. |
+| [Updates](signal-updates.png) | The installed beta version, startup check preference and GitHub release link. |
 | [Amber theme](signal-amber.png) | Swedish directory in the Amber CRT desktop theme. |
 | [Shortcut help](signal-shortcuts-beta2.png) | Keyboard guide for search, local playback, disk copying and backups. |
 

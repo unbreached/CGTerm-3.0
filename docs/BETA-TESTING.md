@@ -7,13 +7,20 @@ Local preview built 20 December 2026 on the `develop/signal-next` branch. The pu
 1. Start **CGTerm Signal**. Press **Cmd+G** on Mac or **Ctrl+G** elsewhere. Search for a board. Try Shift+Right and the arrow keys, then switch to the list again. Check that the selected board is still visible.
 2. Open **Cmd+K** or **Ctrl+K**. Search for “theme” in English or “tema” in Swedish. Try Workbench and Amber CRT. Restore Signal with the arrow keys.
 3. Go to **Settings → Devices & sessions → Back up library**. Pick a new filename in an existing folder. In **Restore library**, choose Review. Existing addresses should show zero new entries for a fresh backup. Esc cancels before merging.
-4. Open a test D64 and press **F6** with a second image in the same folder. Add a PRG and a SEQ with Space. Undo once. Save and open the new copy. Confirm that only the first file was added.
-5. Press **F5** on a local tracker module, then try a station from Radio. Check the source, volume, stop and mute controls. Listen for interruptions while changing views.
+4. Open a test D64 and press **F6** with a second image in the same folder. Drag a PRG onto the right disk title. Start another drag and press Esc before releasing. Add a SEQ with Space. Undo once. Save and open the new copy. Confirm that only the PRG was added and both originals are unchanged.
+5. Choose **Radio → Open music file** or press **O**. Play an XM or MOD, reopen the picker and cancel. Check mute and volume. Switch to a station with **1–4** and Enter. Test **5 Local** with a SID if VSID is installed.
 6. Call a board you trust. Choose **New tab** when opening a second one. Check each tab’s terminal mode and scrollback. Close a tab with × and first cancel, then confirm. Make sure the other connection remains usable.
 7. With no private text on screen, try **Tools → Sessions & macros → Session replay**. Record a public menu, press Esc and play it back. Seek with the arrows and clear the clip.
 8. Enable **Remember open tabs** in Settings if you want to test recovery. Quit with a bookmarked tab open. On the next launch, review **Resume saved tabs**. Reconnect manually and disable the preference to remove the snapshot.
+9. Press **F11** on the desktop. Compare the installed, stable and beta versions. Press **A** to disable the startup check, close the app and reopen it. The comparison should be empty until you choose **Check now**. Re-enable the check with **A**.
 
 The normal macOS and Linux app uses the current Signal profile at `~/.cgterm-signal`. Windows uses `%APPDATA%\CGTerm Signal`. A separate source checkout does not isolate a profile. Avoid running two versions against the same profile at once. The Flatpak profile is separate. A library backup is unencrypted and deliberately excludes notes, credentials and macros. Preserve the profile separately before a migration.
+
+## Follow-up build
+
+The `beta2-fix` build adds the Updates shortcut, launch check, music picker and extended Disk Studio drop target. The Mac app and Windows installer were rebuilt separately. The Linux package checks below refer to the earlier beta.2 build.
+
+The SDL tests replayed pointer and keyboard events on temporary D64 and D81 images. They checked drops on the header and body, cancellation, focus loss, undo, duplicates and the saved image. The music test decoded a bundled XM on a dummy device and verified the path handed to a stand-in VSID executable. Test with a physical mouse and real SID audio on the target machine. The macOS Signal suite passed with AddressSanitizer and UndefinedBehaviorSanitizer, including 100 view cycles. The Windows build was cross-compiled and its installer contents verified. A Windows desktop run is pending.
 
 ## Checks performed locally
 
@@ -24,7 +31,7 @@ The normal macOS and Linux app uses the current Signal profile at `~/.cgterm-sig
 | Debian 12 | ARM64 installation, launch and uninstall passed. The profile remained. ASan and UBSan suites ran on ARM64. The x86-64 package was extracted and its binary launched with QEMU. The rendered previews matched. |
 | AppImage | Experimental. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
 | Flatpak | Experimental beta branch using Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
-| Radio and updates | Four streams decoded. Starting radio with two loopback connections and startup sound disabled produced audio samples on a dummy device. A manual GitHub check recognized beta and stable tags. No speaker or headphone listening test. |
+| Radio and updates | Four streams decoded. Starting radio with two loopback connections and startup sound disabled produced audio samples on a dummy device. A background GitHub check recognized beta and stable tags. A fresh launch with the preference disabled stayed idle. No speaker or headphone listening test. |
 | Terminal and files | Tests include 15 profiles, 20,000 scrollback rows, 100 desktop view cycles, background Telnet, thumbnails, disk copy and undo, damaged backups, session replay and transfer history. Hardware checks use fixtures. Real C64 Ultimate, physical keyboards and a full human BBS session still need testing. |
 
 The final two-minute test passed 480 tab checks and verified 61,440 incoming bytes. The separate 24-hour loopback run started on the transport revision `5a70eba`. It checks four tabs with distinct payloads and replies, without real boards, radio or file transfers. Its result is pending. Running time and a clean short test do not establish that the full duration passed.

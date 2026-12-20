@@ -11,9 +11,9 @@ Genesis*Project · 2026
 - Remember bookmarked tabs on request and choose which ones to reconnect.
 - Review 32 transfer results and replay a short, memory-only terminal clip.
 - Merge a directory backup with favorites and thumbnails. Keep login data separate.
-- Copy PRG, SEQ and USR files across disk images with eight levels of undo.
-- Listen to local tracker modules or open a SID in an installed VSID player.
-- Compare stable and beta tags with an explicit read-only GitHub check.
+- Drag PRG, SEQ and USR files onto the right disk, including the header. Esc cancels a drag. Undo the last eight additions.
+- Open local tracker modules from Radio with O or from Files with F5. SID files launch in VSID.
+- Check GitHub for stable and beta releases in the background on launch. Press F11 to see versions or disable the launch check.
 - Add experimental Linux packages and installer tests for each desktop platform.
 
 See docs/BETA-TESTING.md for verification and known limitations.

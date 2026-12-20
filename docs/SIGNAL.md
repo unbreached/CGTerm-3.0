@@ -28,11 +28,19 @@ Open **Tools → Sessions & macros** to find these actions.
 
 **Restore library** reads the file and shows a summary. Use Space to include appearance and language, then choose Merge. Existing host and port combinations keep their records. Only the first new record per exact host and port is added. Missing pictures can be restored. The directory limit is 512 bookmarks. A damaged file may be rejected by the checksum. Only open backups from sources you trust.
 
-**Tools → Help & app → Check for updates** shows the installed version. Check requests the public release feed from GitHub over HTTPS. The dialog distinguishes stable and beta tags in that feed. Press C to copy the fixed releases page link. Installation is manual. No check runs at startup.
+### Updates
+
+Click **Updates** in the footer or press **F11** on the Signal desktop. **Tools → Help & app → Check for updates** opens the same window. It shows the installed version and the newest stable and beta tags in the public GitHub release feed. The footer highlights **Update available** when a newer build appears. In a terminal, F11 retains its board mapping.
+
+Signal checks once in the background on launch by default. Click **Check GitHub at startup** or press **A** to turn that off for future launches. To disable it before first launch, set `checkupdates = 0` in the Signal configuration file. **Check now** or Enter runs a manual check, including on builds without asynchronous DNS. Esc closes the window while the check finishes. An unreachable feed leaves the rest of the app available.
+
+The check makes an HTTPS request to GitHub. GitHub sees the connection IP address and the generic CGTerm release-check identifier. Signal sends no board list, login details or installed version. Press **C** to copy the [releases page](https://github.com/unbreached/CGTerm-3.0/releases). You choose, download and install any update yourself.
+
+![Installed version, startup check and link to GitHub](signal-updates.png)
 
 ## Try the beta
 
-For the public beta.1, download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a seeded directory offline.
+For the public beta.1, download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a sample directory without dialing a board.
 
 | Beta package | Installation and scope |
 | --- | --- |
@@ -45,7 +53,7 @@ Signal keeps settings, bookmarks, notes and history in `~/.cgterm-signal/` on ma
 
 ## Desktop menu
 
-The five controls stay in the same positions across languages and connection states. Click the icon or the label. The underline marks the current view. The radio indicator lights when a station is buffering or playing. Click the CGTerm Signal logo to read **CGTERM.NFO**.
+The five controls stay in the same positions across languages and connection states. Click the icon or the label. The underline marks the current view. The radio indicator lights when a station is buffering or playing, or a local module is playing. Click the CGTerm Signal logo to read **CGTERM.NFO**.
 
 The **Terminal** button shows the active call, even when you highlight a different board in the directory. Amber **Plain TCP** means the connection is unencrypted. A TLS connection has a mint **TLS** label. Click the button or press **F12** to return to the session. Long board names are shortened to fit.
 
@@ -145,7 +153,7 @@ Each tab retains up to 20,000 scrolled lines. Use the wheel or **Shift+Page Up/D
 
 ## Sound and scene features
 
-Open **Radio** in the header or terminal, or press **B** in Tools. Select a station with **1–4**. Check the URL, then press **Play radio** or Enter. Selecting another preset lets you switch without closing the player. Esc keeps it playing. The bottom strip shows the station, title when provided, live spectrum, mute, volume and Stop. Click the station to reopen the player. Inside the player use M to mute and Left or Right to adjust volume. Temporary terminal prompts and the soft keyboard may take priority over the strip.
+Open **Radio** in the header or terminal, or press **B** in Tools. Select a station with **1–4**. To play a local file, press **O** or choose **5 Local**. See [local music](#local-music). Check the URL, then press **Play radio** or Enter. Selecting another preset lets you switch without closing the player. Esc keeps it playing. The bottom strip shows the station, title when provided, live spectrum, mute, volume and Stop. Click the station to reopen the player. Inside the player use M to mute and Left or Right to adjust volume. Temporary terminal prompts and the soft keyboard may take priority over the strip.
 
 | Preset | Operator | HTTPS audio |
 | --- | --- | --- |
@@ -248,16 +256,22 @@ Signal only writes a thumbnail when you save it. A thumbnail can show private te
 
 ## Disk Studio
 
-![Copying a PRG from one disk into a new D81](signal-studio.png)
+![Dragging a SEQ onto a new D81 after adding a PRG](signal-studio.png)
 
 1. Place two D64, D71 or D81 images in one directory. Open the source in **Files → Browse or mount disk**.
 2. Press **F6** inside the disk and choose the second disk as a template. Search filters by filename.
-3. Drag a closed PRG, SEQ or USR to the right pane, or select it and press Space. Check the preview and free block count. Duplicate names are rejected. Backspace or Ctrl+Z (Cmd+Z on Mac) reverses up to eight additions.
+3. Drag a closed PRG, SEQ or USR anywhere on the right disk, including its heading. The filename follows the pointer and the pane lights up. Esc during a drag or releasing outside the pane cancels it. You can also select a file and press **Space** or click the arrow between the disks. Check the highlighted file and remaining blocks. Duplicate names are rejected. Backspace or Ctrl+Z (Cmd+Z on Mac) reverses up to eight additions.
 4. **Enter** writes a new disk next to the template, such as `games-copy.d81`. An existing copy blocks the save. Esc discards the work. Neither original is modified. On Unix, use a filesystem with hard-link support for publishing copies and library backups.
 
 ### Local music
 
-Select a local MOD, XM, S3M or IT file in the disk browser and press **F5**. The player dock shows the filename, volume and visualizer. Playback replaces streaming radio. A local SID opens in the separate VSID player installed beside the configured VICE executable. VSID runs outside the player dock. Files are limited to 16 MiB. VICE and VSID are external applications and are unavailable from the restricted Flatpak package by default.
+In **Radio**, click **Open music file** or press **O**. You can also choose **5 Local** and press Enter. Search by filename, select a folder or open a MOD, XM, S3M, IT or SID file. The picker starts in Downloads when available and remembers its own folder until you quit. Esc in the picker cancels selection. The disk browser still supports **F5** on a music file.
+
+A tracker module replaces the stream after it loads. The dock displays the filename, volume and visualizer. **M** mutes, arrows change volume and **Esc** leaves playback running. Pick **5 Local** and press Enter to stop a playing file, or choose **1–4** and press Enter to switch to a station.
+
+![A local XM file playing in the Radio panel](signal-local.png)
+
+A local SID opens in the separate VSID player installed beside the configured VICE executable. VSID runs outside the player dock. Files are limited to 16 MiB. VICE and VSID are external applications and are unavailable from the restricted Flatpak package by default.
 
 ## Disk images and SEQ files
 

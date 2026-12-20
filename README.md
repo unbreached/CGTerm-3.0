@@ -1,6 +1,6 @@
 # CGTerm Signal 3.1.0-beta.2 · local preview
 
-This development branch adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. The release download below is beta.1. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-the-local-preview).
+This development branch adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. The release download below is beta.1. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-the-local-preview).
 
 ![CGTerm Signal board gallery](docs/signal-gallery.png)
 

@@ -103,10 +103,10 @@ The inventory checks availability in source. It does not certify every shortcut 
 | Signal terminal and desktop | Ctrl+K or Cmd+K | Command search. This key is reserved by Signal. |
 | Boards | Ctrl+G or Cmd+G | List or six-card gallery |
 | Gallery | Shift+Left or Right | Change directory tab |
-| Files, local module or SID | F5 | Play locally or launch external VSID |
-| Inside a D64, D71 or D81 | F6 | Disk Studio. Space stages a copy, Backspace undoes, Enter saves, Esc cancels. |
+| Files or Radio | F5 in Files, O in Radio | Play a local module or launch external VSID |
+| Inside a D64, D71 or D81 | F6 | In Disk Studio, drag to the right pane or press Space. Backspace undoes, Enter saves and Esc cancels. |
 | Tools → Sessions & macros | Transfer history, Resume saved tabs, Session replay | Local history, manual reconnect and opt-in replay |
-| Tools → Help & app | Check for updates | View published stable and beta tags on demand |
+| Desktop footer or Tools → Help & app | F11 or Updates | Compare stable and beta tags, check now or disable the launch check |
 | Settings → Devices & sessions | Back up library or Restore library | Review an unencrypted .cgtb file and merge new boards without login data |
 
 Signal stores `boardview` as `list` or `gallery`, `uitheme` as 0 through 4, and `tabrecovery` as 0 or 1. Tab recovery defaults to off. The gallery, themes and replay controls are documented in the [Signal guide](SIGNAL.md#new-in-the-local-preview).
