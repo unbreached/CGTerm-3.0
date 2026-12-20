@@ -1715,11 +1715,24 @@ int main(int argc, char **argv) {
     const Thumbnail *restored = thumbnail_load("library.invalid", 2323);
     assert(restored && !memcmp(restored, &image, sizeof image));
     assert(library_merge(copy, 0) == 1 && cfg_numbookmarks == before + 1);
+    int language = cfg_language, gallery_mode = cfg_gallery, theme = cfg_theme, mono = cfg_mono_ui,
+        crt = cfg_crt;
+    cfg_language = (language + 1) % 3;
+    cfg_theme = (theme + 1) % SIGNAL_THEME_COUNT;
+    cfg_mono_ui = !mono;
+    cfg_gallery = !gallery_mode;
+    cfg_crt = crt ^ 1;
+    assert(library_merge(copy, 0) == 1 && cfg_language != language && cfg_theme != theme &&
+           cfg_mono_ui != mono && cfg_gallery != gallery_mode && cfg_crt != crt);
+    assert(library_merge(copy, 1) == 1 && cfg_language == language && cfg_theme == theme &&
+           cfg_mono_ui == mono && cfg_gallery == gallery_mode && cfg_crt == crt);
     library_free(copy);
     FILE *f = fopen(archive, "r+b");
     assert(f && !fseek(f, 43, SEEK_SET));
     int byte = fgetc(f);
     assert(byte != EOF && !fseek(f, 43, SEEK_SET) && fputc(byte ^ 1, f) != EOF && !fclose(f));
+    assert(!library_load(archive));
+    assert((f = fopen(archive, "wb")) && fwrite("CGTBOOK1", 1, 8, f) == 8 && !fclose(f));
     assert(!library_load(archive));
     puts("Signal: library export, merge, duplicate, picture and corruption checks passed");
   }

@@ -363,6 +363,12 @@ test-orbit: $(filter-out $(OBJDIR)/vault.o,$(COMMON_OBJS)) $(filter-out $(OBJDIR
 	@task_home=$$(mktemp -d) || exit 1; trap 'rm -rf "$$task_home"' 0; \
 	 HOME="$$task_home" CGTERM_ASSET_DIR=assets SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(OBJDIR)/test_orbit
 
+# Four loopback tabs. The default suits a quick confidence check. Set
+# CGTERM_SOAK_SECONDS=86400 to exercise one full day of traffic.
+.PHONY: test-soak
+test-soak:
+	@CGTERM_SOAK_SECONDS=$${CGTERM_SOAK_SECONDS:-120} $(MAKE) test-orbit
+
 .PHONY: test-workspace
 test-workspace: test-orbit
 
