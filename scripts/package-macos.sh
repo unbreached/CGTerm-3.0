@@ -6,6 +6,25 @@
 # dlopens at runtime and dylibbundler therefore cannot see.
 set -euo pipefail
 
+identity="${CGTERM_SIGN_IDENTITY:--}"
+notary="${CGTERM_NOTARY_PROFILE:-}"
+if [ -n "$notary" ] && [ "$identity" = - ]; then
+  echo "Set CGTERM_SIGN_IDENTITY before requesting notarization." >&2
+  exit 2
+fi
+sign_component() {
+  if [ "$identity" = - ]; then
+    codesign --force --sign - "$1"
+  else
+    codesign --force --options runtime --timestamp --sign "$identity" "$1"
+  fi
+}
+notarize_package() {
+  xcrun notarytool submit "$1" --keychain-profile "$notary" --wait
+  xcrun stapler staple "$2"
+  xcrun stapler validate "$2"
+}
+
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT_DIR/dist"
 NAME="CGTerm"
@@ -148,23 +167,32 @@ for formula in sdl12-compat sdl2-compat sdl3 libopenmpt mpg123 libogg libvorbis;
   done
 done
 
-echo "[*] Ad-hoc code signing (inside-out)..."
+echo "[*] Signing app components (inside-out)..."
 # Sign each bundled dylib explicitly. They live in Contents/libs (non-standard),
 # which `codesign --deep` does NOT descend into — and install_name_tool above
 # invalidated their signatures, so dyld would SIGKILL the app on load if we
 # relied on --deep alone.
 for dylib in "$LIBS"/*.dylib; do
-  codesign --force -s - "$dylib"
+  sign_component "$dylib"
 done
 # then the executables, then the bundle as a whole
-codesign --force -s - "$MACOS/cgchat"
-codesign --force -s - "$MACOS/cgedit"
-codesign --force -s - "$MACOS/CGTerm"
-codesign --force -s - "$APP"
+sign_component "$MACOS/cgchat"
+sign_component "$MACOS/cgedit"
+sign_component "$MACOS/CGTerm"
+sign_component "$APP"
 
 echo "[*] Creating zip..."
 cd "$DIST"
 codesign --verify --deep --strict "$APP"
+if [ -n "$notary" ]; then
+  submission="$(mktemp -d)"
+  trap 'rm -rf "$submission"' EXIT
+  ditto -c -k --keepParent "$NAME.app" "$submission/app.zip"
+  notarize_package "$submission/app.zip" "$APP"
+  rm -rf "$submission"
+  trap - EXIT
+  codesign --verify --deep --strict "$APP"
+fi
 rm -f "$ARCHIVE"
 ditto -c -k --keepParent "$NAME.app" "$ARCHIVE"
 echo "[+] Built $ARCHIVE"
@@ -175,6 +203,13 @@ if [ "$BINARY" = cgterm-signal ]; then
   ditto "$APP" "$stage/$NAME.app"
   ln -s /Applications "$stage/Applications"
   hdiutil create -quiet -ov -format UDZO -volname "$NAME" -srcfolder "$stage" "$DIST/CGTerm-Signal.dmg"
+  if [ "$identity" != - ]; then
+    codesign --force --timestamp --sign "$identity" "$DIST/CGTerm-Signal.dmg"
+    codesign --verify --strict "$DIST/CGTerm-Signal.dmg"
+  fi
+  if [ -n "$notary" ]; then
+    notarize_package "$DIST/CGTerm-Signal.dmg" "$DIST/CGTerm-Signal.dmg"
+  fi
   hdiutil verify -quiet "$DIST/CGTerm-Signal.dmg"
   echo "[+] Built CGTerm-Signal.dmg"
 fi

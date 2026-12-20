@@ -10,3 +10,5 @@ dist/
 scripts/signing/
 cgterm-capture-*.txt
 .claude/
+
+__pycache__/
