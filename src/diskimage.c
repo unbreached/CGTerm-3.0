@@ -1894,3 +1894,63 @@ int di_validate(DiskImage *di, int *fixed_blocks, int *removed_entries) {
   }
   return(set_status(di, 0, 0, 0));
 }
+
+/* Never point the working disk at its template. di_free_image normally
+ * flushes pending changes, including in error paths. */
+DiskImage *di_working_copy(const char *path) {
+  DiskImage *di = di_load_image((char *)path);
+  if (!di) return NULL;
+  free(di->filename);
+  di->filename = NULL;
+  return di;
+}
+
+int di_stage_entry(DiskImage *target, const unsigned char name[16], FileType type,
+                   unsigned char *data, int bytes) {
+  if (!target || target->filename || target->openfiles || !data || bytes < 0 ||
+      (type != T_PRG && type != T_SEQ && type != T_USR) ||
+      bytes > di_blocks(target->type) * 254 || find_file_entry_exact(target, name)) return 0;
+  /* Stage each addition on its own copy. A short write or a broken sector
+   * chain cannot damage previously staged entries. */
+  DiskImage next = *target;
+  next.image = malloc(next.size);
+  if (!next.image) return 0;
+  memcpy(next.image, target->image, next.size);
+  ImageFile *out = di_open(&next, name, type, "wb");
+  int ok = out && di_write(out, data, bytes) == bytes;
+  if (out && di_close(out)) ok = 0;
+  if (ok) {
+    RawDirEntry *entry = find_file_entry_exact(&next, name);
+    unsigned char *check = NULL;
+    int n = entry ? di_read_entry(&next, name, type, entry->startts,
+                                  entry->sizelo + entry->sizehi * 256u, &check) : -1;
+    ok = n == bytes && !memcmp(data, check, bytes);
+    free(check);
+  }
+  if (!ok) {
+    free(next.image);
+    return 0;
+  }
+  next.modified = 0;
+  free(target->image);
+  *target = next;
+  return 1;
+}
+
+int di_export_new(const DiskImage *di, const char *path) {
+  if (!di || di->filename || !path || !*path) return 0;
+  char temp[1200];
+  FILE *fp = open_replacement_mode(path, temp, sizeof temp, 1);
+  if (!fp) return 0;
+  int ok = fwrite(di->image, 1, di->size, fp) == (size_t)di->size;
+  if (fclose(fp)) ok = 0;
+  /* Publish with no replacement, even if a second instance wins the race. */
+#ifdef WINDOWS
+  if (ok && MoveFileExA(temp, path, MOVEFILE_WRITE_THROUGH)) return 1;
+  ok = 0;
+#else
+  if (ok) ok = !link(temp, path);
+#endif
+  remove(temp);
+  return ok;
+}

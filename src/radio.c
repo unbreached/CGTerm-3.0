@@ -32,7 +32,15 @@ static atomic_int stopping;
 static RadioInfo info = {.volume = 40};
 static Sint16 queue[CAPACITY];
 static unsigned head, queued;
-static int duck;
+static int duck, monitor_local;
+
+void radio_monitor_local(int on) {
+  SDL_LockAudio();
+  monitor_local = on;
+  written = 0;
+  memset(recent, 0, sizeof recent);
+  SDL_UnlockAudio();
+}
 
 typedef struct {
   drmp3dec decoder;
@@ -44,6 +52,11 @@ typedef struct {
 
 void radio_mix(void *unused, Uint8 *stream, int len) {
   (void)unused;
+  if (monitor_local) {
+    const Sint16 *samples = (const Sint16 *)stream;
+    for (int i = 0; i < len / 2; ++i) recent[written++ % WINDOW_SAMPLES] = samples[i];
+    return;
+  }
   if (info.state != RADIO_LIVE) return;
   Sint16 *out = (Sint16 *)stream;
   int gain = duck ? info.volume / 8 : info.volume;
@@ -291,15 +304,15 @@ void radio_spectrum(float levels[RADIO_BANDS]) {
   static double window[WINDOW_SAMPLES], coeff[RADIO_BANDS];
   Sint16 raw[WINDOW_SAMPLES];
   double frame[WINDOW_SAMPLES];
-  if (worker) SDL_LockAudio();
+  if (worker || monitor_local) SDL_LockAudio();
   unsigned count = written;
-  int live = info.state == RADIO_LIVE;
+  int live = monitor_local || info.state == RADIO_LIVE;
   if (live && count != last) {
     unsigned pos = count % WINDOW_SAMPLES;
     memcpy(raw, recent + pos, (WINDOW_SAMPLES - pos) * sizeof *raw);
     memcpy(raw + WINDOW_SAMPLES - pos, recent, pos * sizeof *raw);
   }
-  if (worker) SDL_UnlockAudio();
+  if (worker || monitor_local) SDL_UnlockAudio();
   if (!live) {
     last = 0;
     memset(spectrum, 0, sizeof spectrum);

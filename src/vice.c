@@ -75,16 +75,14 @@ void vice_poll(void) {
 #endif
 }
 
-static int launch(char *media, int readonly) {
-  const char *exe = vice_path();
-  if (!vice_valid(exe)) return 0;
+static int launch_media(const char *exe, char *media, int readonly, int sid) {
 #ifdef WINDOWS
   STARTUPINFOA startup = {0};
   PROCESS_INFORMATION process = {0};
   startup.cb = sizeof startup;
   char command[2048];
-  int n = snprintf(command, sizeof command, "\"%s\" %s-autostart \"%s\"", exe,
-                   readonly ? "-attach8ro " : "", media);
+  int n = snprintf(command, sizeof command, "\"%s\" %s\"%s\"", exe,
+                   sid ? "" : readonly ? "-attach8ro -autostart " : "-autostart ", media);
   if (n < 0 || n >= (int)sizeof command ||
       !CreateProcessA(exe, command, NULL, NULL, FALSE, 0, NULL, NULL, &startup, &process))
     return 0;
@@ -100,7 +98,7 @@ static int launch(char *media, int readonly) {
   char *args[5] = {(char *)exe};
   int i = 1;
   if (readonly) args[i++] = "-attach8ro";
-  args[i++] = "-autostart";
+  if (!sid) args[i++] = "-autostart";
   args[i] = media;
   posix_spawnattr_t attr;
   if (posix_spawnattr_init(&attr)) return 0;
@@ -126,6 +124,34 @@ static int launch(char *media, int readonly) {
   if (result == 0) children[slot] = pid;
   return !result;
 #endif
+}
+
+static int launch(char *media, int readonly) {
+  const char *exe = vice_path();
+  return vice_valid(exe) && launch_media(exe, media, readonly, 0);
+}
+
+/* Resolve VSID only next to the configured VICE installation. Never
+ * search the current download folder for an executable. */
+int vice_start_sid(const char *directory, const char *name) {
+  const char *exe = vice_path();
+  const char *ext = name ? strrchr(name, '.') : NULL;
+  if (!directory || !ext || SDL_strcasecmp(ext, ".sid") ||
+      strpbrk(name, "/\\:\r\n\"") || !vice_valid(exe)) return 0;
+  char media[1024], player[1024];
+  int n = snprintf(media, sizeof media, "%s/%s", directory, name);
+  if (n <= 0 || n >= (int)sizeof media || !file_ok(media)) return 0;
+  size_t prefix = strlen(exe);
+  while (prefix && exe[prefix-1] != '/' && exe[prefix-1] != '\\') --prefix;
+  if (!prefix || prefix + 9 > sizeof player) return 0;
+  memcpy(player, exe, prefix);
+#ifdef WINDOWS
+  strcpy(player+prefix, "vsid.exe");
+#else
+  strcpy(player+prefix, "vsid");
+  if (access(player, X_OK)) return 0;
+#endif
+  return file_ok(player) && launch_media(player, media, 0, 1);
 }
 
 int vice_start(const char *directory, const char *name) {

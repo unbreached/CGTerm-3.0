@@ -16,6 +16,7 @@ typedef struct {
   int station;
 } RadioInfo;
 
+void radio_monitor_local(int on);
 int radio_start(int station);
 void radio_toggle_mute(void);
 void radio_spectrum(float levels[RADIO_BANDS]);

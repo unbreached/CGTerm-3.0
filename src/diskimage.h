@@ -67,6 +67,11 @@ DiskImage *di_load_image(char *name);
 DiskImage *di_create_image(char *name, int size);
 int di_free_image(DiskImage *di);   /* 0 ok, -1 if the image could not be written */
 int di_sync(DiskImage *di);
+/* Build a private working image. Only di_export_new can publish a copy. */
+DiskImage *di_working_copy(const char *path);
+int di_stage_entry(DiskImage *target, const unsigned char name[16], FileType type,
+                   unsigned char *data, int bytes);
+int di_export_new(const DiskImage *di, const char *path);
 int di_blocks(ImageType type);      /* data blocks by geometry (683 / 1366 / 3200) */
 
 int di_status(DiskImage *di, char *status);

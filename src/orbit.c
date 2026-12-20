@@ -1889,7 +1889,7 @@ static PlayerLayout player_layout(int compact) {
 }
 static int dock_height;
 static unsigned last_frame;
-static int playing(void) { return radio_info().state != RADIO_OFF; }
+static int playing(void) { return *signal_track() || radio_info().state != RADIO_OFF; }
 static void player_strip(int compact, RadioInfo r) {
   PlayerLayout a = player_layout(compact);
   int y = compact ? 21 : 32, left = a.x + (compact ? 10 : 60);
@@ -1908,9 +1908,11 @@ static void player_strip(int compact, RadioInfo r) {
            : live  ? "LIVE   /   "
                    : "BBS RADIO   /   ",
            station->host);
+  if (*signal_track())
+    snprintf(source, sizeof source, "%s", T("LOCAL   /   TRACKER", "LOKALT   /   MODUL", "LOKAL   /   MODUL"));
   label(left, y - (compact ? 9 : 11), source, compact ? 12 : 14, CODE, error ? RED : ACCENT,
         a.meter - left - 5);
-  const char *song = error      ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
+  const char *song = *signal_track() ? signal_track() : error      ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
                      : !live    ? T("Buffering...", "Buffrar...", "Puffern...")
                      : *r.title ? r.title
                                 : station->name;
@@ -1945,10 +1947,13 @@ static void player_click(int compact, int x, int y, int button) {
         radio_toggle_mute();
       else if (x < a.volume + a.width + 8)
         radio_volume(((x - a.volume) * 100 + a.width / 2) / a.width);
-      else if (x >= a.stop && x < a.stop + (compact ? 34 : 99))
+      else if (x >= a.stop && x < a.stop + (compact ? 34 : 99)) {
+        signal_track_stop();
         radio_stop();
+      }
     }
   }
+  signal_track_volume();
 }
 static void draw_dock(SDL_Surface *s) {
   if (!dock_height || !paint_begin(s->w, dock_height, 2)) return;

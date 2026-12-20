@@ -216,16 +216,6 @@ static int load_xm_file(const char *filename) {
   long file_size;
   unsigned char *file_data;
 
-  /* Clean up any existing module. Hold the audio lock so the SDL callback
-   * thread (music_audio_callback) can never observe a freed xm_module. */
-  if (xm_module) {
-    SDL_LockAudio();
-    xm_loaded = 0;
-    openmpt_module_destroy(xm_module);
-    xm_module = NULL;
-    SDL_UnlockAudio();
-  }
-
   /* Open and read the XM file */
   file = fopen(filename, "rb");
   if (!file) {
@@ -238,7 +228,7 @@ static int load_xm_file(const char *filename) {
   file_size = ftell(file);
   fseek(file, 0, SEEK_SET);
 
-  if (file_size <= 0) {
+  if (file_size <= 0 || file_size > 16 * 1024 * 1024) {
     printf("[!] Invalid or empty XM file: %s\n", filename);
     fclose(file);
     return 0;
@@ -274,16 +264,13 @@ static int load_xm_file(const char *filename) {
 
     openmpt_module_set_repeat_count(mod, -1);   /* gapless loop, no seek glitch */
 
+    /* Do not discard the current track if its replacement fails. */
     SDL_LockAudio();
+    openmpt_module *old = xm_module;
     xm_module = mod;
     xm_loaded = 1;
     SDL_UnlockAudio();
-  }
-  printf("[+] Loaded XM module: %s\n", filename);
-  {
-    const char *title = openmpt_module_get_metadata(xm_module, "title");
-    printf("[+] Title: %s\n", title ? title : "");
-    openmpt_free_string(title);
+    if (old) openmpt_module_destroy(old);
   }
   return 1;
 }
@@ -423,7 +410,9 @@ int music_play(const char *filename) {
   }
 
   /* Start audio playback */
+  SDL_LockAudio();
   music_playing = 1;
+  SDL_UnlockAudio();
   SDL_PauseAudio(0); /* Unpause audio - start playback */
 
   printf("[+] Audio playback started (volume: %d/128)\n", current_volume);
@@ -435,14 +424,18 @@ void music_stop(void) {
   if (!music_initok) return;
 
   /* keep the device running: sound effects are mixed by the same callback */
+  SDL_LockAudio();
   music_playing = 0;
+  SDL_UnlockAudio();
   printf("[+] Music stopped\n");
 }
 
 void music_set_volume(int vol) {
   if (!music_initok) return;
 
+  SDL_LockAudio();
   current_volume = (vol > 128) ? 128 : ((vol < 0) ? 0 : vol);
+  SDL_UnlockAudio();
   printf("[+] Volume set to %d\n", current_volume);
 }
 
@@ -557,4 +550,22 @@ int music_init_terminal(int volume) {
   }
   music_set_volume(volume);
   return 1;
+}
+
+/* User media must report decode errors. The built-in intro is the only
+ * place where playing a fallback melody is appropriate. */
+int music_play_local(const char *filename) {
+#if defined(WINDOWS) && defined(HAVE_SDL_MIXER)
+  return music_play(filename) == 0;
+#elif defined(HAVE_OPENMPT)
+  if (!music_initok || !load_xm_file(filename)) return 0;
+  SDL_LockAudio();
+  music_playing = 1;
+  SDL_UnlockAudio();
+  SDL_PauseAudio(0);
+  return 1;
+#else
+  (void)filename;
+  return 0;
+#endif
 }

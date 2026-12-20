@@ -40,6 +40,8 @@ int path_is_disk_image(const char *path);
 
 
 int path_is_media_image(const char *path);
+struct diskimage;
+Dir *dir_read_image(struct diskimage *di);
 Dir *dir_read(const char *path);
 Dir *dir_read_browser(const char *path);
 void dir_free(Dir *dir);

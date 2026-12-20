@@ -66,6 +66,8 @@ static void buttons(const char *msg, const char *save, int danger) {
   button(GO_BACK, 150, 144, T("Back", "Tillbaka", "Zurück"), SUBTLE);
   if (save) button(SAVE, 580, 230, save, danger ? RED : ACCENT);
 }
+static int studio_drag;
+enum { STUDIO_DROP = 80 };
 static int form_event(SDL_keysym *key, int animate) {
   SDL_Event ev;
   SDL_Surface *s = SDL_GetVideoSurface();
@@ -80,6 +82,11 @@ static int form_event(SDL_keysym *key, int animate) {
       }
     } else if (!tabs_wait(&ev))
       return GO_BACK;
+    if (studio_drag && ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
+      studio_drag = 0;
+      int x = ev.button.x * 960 / s->w, y = ev.button.y * 672 / s->h;
+      return x >= 490 && x < 878 && y >= 125 && y < 500 ? STUDIO_DROP : 0;
+    }
     if (ev.type == SDL_QUIT) {
       SDL_PushEvent(&ev);
       return GO_BACK;
@@ -742,6 +749,19 @@ void signal_dialer(int preview) {
   modem_stop(&p);
 }
 
+static char local_track[256];
+const char *signal_track(void) { return local_track; }
+void signal_track_stop(void) {
+  if (*local_track) {
+    radio_monitor_local(0);
+    music_stop();
+    local_track[0] = 0;
+  }
+}
+void signal_track_volume(void) {
+  if (*local_track) music_set_volume((radio_info().volume * 128 + 50) / 100);
+}
+
 void signal_radio(void) {
   enum { COPY_URL = 4, MUTE, CHANNEL = 40 };
   static const char *names[RADIO_STATIONS] = {"Chiptune", "C64 SID", "Amiga MOD", "DOS"};
@@ -841,8 +861,10 @@ void signal_radio(void) {
       else if (!music_init_terminal(cfg_sound ? cfg_musicvolume : 0) ||
                SDL_GetAudioStatus() != SDL_AUDIO_PLAYING)
         failed = 2;
-      else
+      else {
+        signal_track_stop();
         failed = !radio_start(selected);
+      }
     } else if (id == COPY_URL || (key.sym == SDLK_c && key.mod & (KMOD_CTRL | KMOD_META))) {
       copied = clipboard_copy_text(station->url) ? 1 : -1;
     } else if (id == MUTE || key.sym == SDLK_m)
@@ -1359,6 +1381,181 @@ static int read_selected_entry(DirEntry *file, unsigned char **data) {
   di_free_image(di);
   return n;
 }
+enum { NO_TUNE, TRACKER, SID_TUNE };
+static int tune_type(FileSelector *fs) {
+  DirEntry *file = selected_media(fs);
+  if (!file || fs->dir->blocksfree >= 0 || file->type == T_DIR ||
+      strpbrk(file->name, "/\\:\r\n\"")) return NO_TUNE;
+  const char *ext = strrchr(file->name, '.');
+  if (!ext) return NO_TUNE;
+  if (!SDL_strcasecmp(ext,".sid")) return SID_TUNE;
+  return !SDL_strcasecmp(ext,".mod") || !SDL_strcasecmp(ext,".xm") ||
+         !SDL_strcasecmp(ext,".it") || !SDL_strcasecmp(ext,".s3m") ? TRACKER : NO_TUNE;
+}
+
+static int play_tune(FileSelector *fs) {
+  int type = tune_type(fs);
+  if (!type) return 0;
+  const DirEntry *file = selected_media(fs);
+  char path[640];
+  struct stat st;
+  int n = snprintf(path, sizeof path, "%s/%s", fs->path, file->name);
+  if (n <= 0 || n >= (int)sizeof path || stat(path,&st) || !S_ISREG(st.st_mode) ||
+      st.st_size <= 0 || st.st_size > 16 * 1024 * 1024) return 0;
+  if (type == SID_TUNE) {
+    if (!vice_start_sid(fs->path, file->name)) return 0;
+    signal_track_stop();
+    radio_stop();
+    return 1;
+  }
+  if (!music_init_terminal(64) || !music_play_local(path)) return 0;
+  radio_stop();
+  snprintf(local_track, sizeof local_track, "%s", file->name);
+  signal_track_volume();
+  radio_monitor_local(1);
+  return 1;
+}
+
+static void open_tune(void) {
+  int type = tune_type(fsel);
+  if (!type) return;
+  if (!play_tune(fsel))
+    menu_draw_message_timed(type == SID_TUNE
+      ? T("VSID not found. Check the VICE installation.", "VSID saknas. Kontrollera VICE.", "VSID fehlt. VICE prüfen.")
+      : T("Cannot play this module.", "Kan inte spela modulen.", "Modul nicht abspielbar."), 1900);
+  fs_draw(fsel);
+  gfx_set_offset(gfx_offset);
+  gfx_vbl();
+}
+
+static const char *file_leaf(const char *path) {
+  const char *leaf = path;
+  for (; *path; ++path) if (*path == '/' || *path == '\\') leaf = path + 1;
+  return leaf;
+}
+
+static int studio_source(const DirEntry *e) {
+  return e && !e->pseudo && e->closed && e->track && e->size &&
+         (e->type == T_PRG || e->type == T_SEQ || e->type == T_USR);
+}
+
+static void studio_rows(Dir *dir, int x, int row, int source) {
+  int first = row >= 8 ? row - 7 : 0;
+  int index = 0, visible = 0;
+  for (DirEntry *e = dir->firstentry; e && visible < 8; e=e->next) {
+    if (source ? !studio_source(e) : e->pseudo) continue;
+    if (index++ < first) continue;
+    int y = 172 + visible++ * 40, active = row == index-1;
+    int hot = source && area(FIRST + visible-1, x, y, 381, 37);
+    if (active || hot) rect(x,y,381,37,3,active ? SELECTED : SUBTLE);
+    if (active) rect(x,y,3,37,0,ACCENT);
+    char file[64], size[48];
+    fs_petscii_name_to_display(e->name, file, sizeof file);
+    snprintf(size, sizeof size, "%s  %u", dir_type[e->type & 7], e->size);
+    label(x+12,y+19,file,15,CODE,active ? ACCENT : INK,251);
+    right(x+369,y+19,size,14,MONO,SOFT);
+  }
+}
+
+static void disk_studio(void) {
+  if (!fsel || !fsel->dir || fsel->dir->blocksfree < 0) return;
+  const char *leaf = file_leaf(fsel->path);
+  char folder[256], target[640], output[680];
+  int prefix = (int)(leaf - fsel->path);
+  if (prefix < 1 || prefix >= (int)sizeof folder) return;
+  snprintf(folder,sizeof folder,"%.*s",prefix,fsel->path);
+  Dir *list = dir_read_browser(folder);
+  if (!list) return;
+  const char *names[256];
+  int count = 0;
+  for (DirEntry *e = list->firstentry; e && count < 256; e=e->next)
+    if (!e->pseudo && e->name && strcmp(e->name,leaf) && path_is_disk_image(e->name))
+      names[count++] = e->name;
+  int choice = signal_choose("Disk Studio",
+      T("Choose a second disk in this folder. Both originals stay unchanged.",
+        "Välj en annan disk i mappen. Båda originalen sparas.",
+        "Zweite Diskette im Ordner wählen. Beide Originale bleiben erhalten."),
+      names,count,T("Open copy","Öppna kopia","Kopie öffnen"));
+  if (choice >= 0) {
+    int length = snprintf(target,sizeof target,"%s%s",folder,names[choice]);
+    if (length <= 0 || length >= (int)sizeof target) choice = -1;
+  }
+  dir_free(list);
+  if (choice < 0) goto finish;
+  struct stat st;
+  DiskImage *disk = !stat(target,&st) && S_ISREG(st.st_mode) ? di_working_copy(target) : NULL;
+  if (!disk) {
+    menu_draw_message_timed(T("Cannot read disk.", "Kan inte läsa disk.", "Diskette nicht lesbar."),1200);
+    goto finish;
+  }
+  const char *dot = strrchr(target,'.');
+  snprintf(output,sizeof output,"%.*s-copy%s",(int)(dot-target),target,dot);
+  DirEntry *entries[512];
+  int selected = 0, n = 0, additions = 0;
+  for (DirEntry *e = fsel->dir->firstentry; e && n<512; e=e->next) {
+    if (!studio_source(e)) continue;
+    if (selected_media(fsel)==e) selected = n;
+    entries[n++] = e;
+  }
+  Dir *preview = dir_read_image(disk);
+  const char *status = NULL;
+  while (preview && start_dialog("Disk Studio",1)) {
+    char info[112];
+    label(88,116,leaf,17,BOLD,INK,370);
+    label(494,116,file_leaf(output),17,BOLD,MINT,376);
+    icon(467,106,ARROW,ACCENT);
+    rect(479,151,1,335,0,EDGE);
+    snprintf(info,sizeof info,"%d / %d",n ? selected+1 : 0,n);
+    label(89,147,info,14,MONO,SOFT,350);
+    snprintf(info,sizeof info,"+%d    /    %d %s", additions,disk->blocksfree,
+             T("blocks free","lediga block","Blöcke frei"));
+    label(494,147,info,14,MONO,ACCENT,350);
+    studio_rows(fsel->dir,85,selected,1);
+    studio_rows(preview,494,preview->numentries-3,0);
+    buttons(status ? status :
+      T("Drag right or press Space to copy. Enter saves a new disk.",
+        "Dra åt höger eller tryck mellanslag. Enter sparar en ny disk.",
+        "Nach rechts ziehen oder Leertaste. Enter speichert die Kopie."),
+      additions ? T("Save copy","Spara kopia","Kopie speichern") : NULL,0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE && additions) {
+      if (di_export_new(disk,output)) break;
+      status = T("Cannot save. Check the output name and permissions.",
+                 "Kan inte spara. Kontrollera namn och behörighet.",
+                 "Speichern fehlgeschlagen. Name und Rechte prüfen.");
+    } else if (n && (id == STUDIO_DROP || k.sym == SDLK_SPACE)) {
+      unsigned char *data = NULL;
+      int bytes = read_selected_entry(entries[selected], &data);
+      int ok = di_stage_entry(disk,entries[selected]->rawname,entries[selected]->type,data,bytes);
+      free(data);
+      if (ok) {
+        ++additions;
+        dir_free(preview);
+        preview = dir_read_image(disk);
+        status = NULL;
+      } else status = T("Cannot copy. Check the name, free space and source.",
+                        "Kan inte kopiera. Kontrollera namn, ledigt utrymme och källa.",
+                        "Name, Platz und Quelldatei prüfen.");
+    } else if (id >= FIRST && id < FIRST+8) {
+      selected = (selected >= 8 ? selected-7 : 0) + id-FIRST;
+      studio_drag = 1;
+      status = NULL;
+    } else if (k.sym == SDLK_UP && selected) --selected;
+    else if (k.sym == SDLK_DOWN && selected+1<n) ++selected;
+    else if (k.sym == SDLK_HOME) selected=0;
+    else if (k.sym == SDLK_END && n) selected=n-1;
+  }
+  studio_drag = 0;
+  if (preview) dir_free(preview);
+  di_free_image(disk);
+finish:
+  fs_draw(fsel);
+  gfx_set_offset(gfx_offset);
+  gfx_vbl();
+}
+
 static void open_c64(void) {
   DirEntry *file = c64_media(fsel);
   if (!file) return;
@@ -1527,13 +1724,16 @@ static void file_inspector(FileSelector *fs) {
   label(640, 252, value, 15, MONO, DIM, 265);
   rect(638, 281, 270, 1, 0, EDGE);
   menu_button(640, 304, 266, T("C    New folder", "C    Ny mapp", "C    Neuer Ordner"), 0);
-  if (vice_media(fs))
+  if (tune_type(fs))
+    menu_button(640, 366, 266, tune_type(fs) == SID_TUNE ? "F5    VSID" :
+                T("F5    Play module","F5    Spela modul","F5    Modul abspielen"), 0);
+  else if (vice_media(fs))
     menu_button(640, 366, 266, T("F8    Open in VICE", "F8    Öppna i VICE", "F8    In VICE öffnen"),
                 0);
   if (c64_media(fs))
     menu_button(640, 428, 266, T("F9    Send to C64", "F9    Skicka till C64", "F9    An C64 senden"),
                 1);
-  if (!medium) {
+  if (!medium && !tune_type(fs)) {
     label(641, 392,
           T("Select a disk or program", "Välj en disk eller ett program", "Disk oder Programm wählen"),
           15, UI, DIM, 266);
@@ -1686,6 +1886,8 @@ static void browser(const char *title) {
              T("Space   Tag", "Mellanslag   Markera", "Leertaste   Wählen"), fs->numtagged);
     menu_button(195, 610, 230, info, 0);
   }
+  if (image && select_mode != SEL_MULTIFILE)
+    menu_button(195, 610, 230, "F6   Disk Studio", 0);
   menu_button(552, 610, 68, "<", 0);
   menu_button(628, 610, 68, ">", 0);
   menu_button(710, 610, 220,
@@ -1843,6 +2045,15 @@ int signal_menu_event(SDL_Event *event) {
   static Uint32 when;
   if (event->type == SDL_KEYDOWN) {
     last = -1;
+    if (kbd_focus == FOCUS_SELECTDIR && fsel && fsel->dir && fsel->dir->blocksfree >= 0 &&
+        event->key.keysym.sym == SDLK_F6) {
+      disk_studio();
+      return 1;
+    }
+    if (kbd_focus == FOCUS_SELECTDIR && fsel && event->key.keysym.sym == SDLK_F5 && tune_type(fsel)) {
+      open_tune();
+      return 1;
+    }
     if (kbd_focus == FOCUS_SELECTDIR && fsel && event->key.keysym.sym == SDLK_F9) {
       open_c64();
       return 1;
@@ -1866,11 +2077,20 @@ int signal_menu_event(SDL_Event *event) {
       sym.sym = SDLK_DOWN;
     else if (!left)
       return 0;
+    else if (inside(x, y, 195, 610, 230, 42) && select_mode != SEL_MULTIFILE &&
+             fsel->dir && fsel->dir->blocksfree >= 0) {
+      disk_studio();
+      return 1;
+    }
     else if (inside(x, y, 30, 69, 900, 40))
       sym.sym = SDLK_BACKSPACE;
     else if (inside(x, y, 390, 15, 548, 42) && (x - 390) % 137 < 129) {
       last = -1;
       jump_folder(fsel, (x - 390) / 137);
+      return 1;
+    } else if (inside(x, y, 640, 366, 266, 42) && tune_type(fsel)) {
+      last = -1;
+      open_tune();
       return 1;
     } else if (fsel->dir &&
                (fsel->dir->blocksfree >= 0 ? inside(x, y, 770, 468, 136, 42)
