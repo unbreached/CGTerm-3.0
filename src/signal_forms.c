@@ -69,9 +69,14 @@ static void buttons(const char *msg, const char *save, int danger) {
   button(GO_BACK, 150, 144, T("Back", "Tillbaka", "Zurück"), SUBTLE);
   if (save) button(SAVE, 580, 230, save, danger ? RED : ACCENT);
 }
-static int studio_drag;
-enum { STUDIO_DROP = 80 };
-static int form_event(SDL_keysym *key, int animate) {
+typedef struct {
+  int active, x, y;
+} StudioDrag;
+
+enum { STUDIO_DROP = 80, STUDIO_CANCEL, STUDIO_COPY };
+static int studio_target(int x, int y) { return x >= 480 && x < 900 && y >= 84 && y < 514; }
+
+static int form_event_with_drag(SDL_keysym *key, int animate, StudioDrag *drag) {
   SDL_Event ev;
   SDL_Surface *s = SDL_GetVideoSurface();
   paint_end(s, 0);
@@ -85,10 +90,36 @@ static int form_event(SDL_keysym *key, int animate) {
       }
     } else if (!tabs_wait(&ev))
       return GO_BACK;
-    if (studio_drag && ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
-      studio_drag = 0;
-      int x = ev.button.x * 960 / s->w, y = ev.button.y * 672 / s->h;
-      return x >= 490 && x < 878 && y >= 125 && y < 500 ? STUDIO_DROP : 0;
+    if (drag && drag->active) {
+      if (ev.type == SDL_MOUSEBUTTONUP && ev.button.button == SDL_BUTTON_LEFT) {
+        drag->active = 0;
+        return studio_target(ev.button.x * 960 / s->w, ev.button.y * 672 / s->h) ? STUDIO_DROP
+                                                                                 : STUDIO_CANCEL;
+      }
+      if (ev.type == SDL_ACTIVEEVENT && !ev.active.gain &&
+          (ev.active.state & (SDL_APPINPUTFOCUS | SDL_APPMOUSEFOCUS | SDL_APPACTIVE))) {
+        drag->active = 0;
+        return STUDIO_CANCEL;
+      }
+      if (ev.type == SDL_MOUSEMOTION) {
+        drag->x = ev.motion.x * 960 / s->w;
+        drag->y = ev.motion.y * 672 / s->h;
+        /* Coalesce consecutive movements without jumping past a button release. */
+        SDL_Event next;
+        if (SDL_PeepEvents(&next, 1, SDL_PEEKEVENT, SDL_ALLEVENTS) == 1 && next.type == SDL_MOUSEMOTION)
+          continue;
+        return 0;
+      }
+      if (ev.type == SDL_KEYDOWN) {
+        if (ev.key.keysym.sym != SDLK_ESCAPE) continue;
+        drag->active = 0;
+        return STUDIO_CANCEL;
+      }
+      if (ev.type == SDL_MOUSEBUTTONDOWN) {
+        if (ev.button.button != SDL_BUTTON_LEFT) continue;
+        drag->active = 0;
+      }
+      if (ev.type == SDL_VIDEORESIZE) drag->active = 0;
     }
     if (ev.type == SDL_QUIT) {
       SDL_PushEvent(&ev);
@@ -118,11 +149,14 @@ static int form_event(SDL_keysym *key, int animate) {
       Area a = areas[i];
       if (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) id = a.id;
     }
+    if (drag && !move && id >= FIRST && id < FIRST + 8) *drag = (StudioDrag){1, x, y};
     if (move && hover == id) continue;
     hover = id;
     return move ? 0 : id;
   }
 }
+
+static int form_event(SDL_keysym *key, int animate) { return form_event_with_drag(key, animate, NULL); }
 
 static int read_event(SDL_keysym *key) { return form_event(key, 0); }
 
@@ -1700,26 +1734,37 @@ static const char *file_leaf(const char *path) {
 }
 
 static int studio_source(const DirEntry *e) {
-  return e && !e->pseudo && e->closed && e->track && e->size &&
+  return e && e->name && !e->pseudo && e->closed && e->track && e->size &&
          (e->type == T_PRG || e->type == T_SEQ || e->type == T_USR);
 }
 
-static void studio_rows(Dir *dir, int x, int row, int source) {
-  int first = row >= 8 ? row - 7 : 0;
+static void studio_rows(Dir *dir, int x, int row, int first, int source) {
   int index = 0, visible = 0;
   for (DirEntry *e = dir->firstentry; e && visible < 8; e = e->next) {
     if (source ? !studio_source(e) : e->pseudo) continue;
     if (index++ < first) continue;
     int y = 172 + visible++ * 40, active = row == index - 1;
-    int hot = source && area(FIRST + visible - 1, x, y, 381, 37);
+    int hot = source && area(FIRST + visible - 1, x, y, 381, 40);
     if (active || hot) rect(x, y, 381, 37, 3, active ? SELECTED : SUBTLE);
     if (active) rect(x, y, 3, 37, 0, ACCENT);
     char file[64], size[48];
-    fs_petscii_name_to_display(e->name, file, sizeof file);
+    fs_petscii_name_to_display(e->name ? e->name : "", file, sizeof file);
     snprintf(size, sizeof size, "%s  %u", dir_type[e->type & 7], e->size);
     label(x + 12, y + 19, file, 15, CODE, active ? ACCENT : INK, 251);
     right(x + 369, y + 19, size, 14, MONO, SOFT);
   }
+}
+
+static void studio_pointer_label(StudioDrag drag, const DirEntry *entry) {
+  int x = drag.x + 12, y = drag.y + 16;
+  if (x + 211 > 948) x = drag.x - 223;
+  if (y + 36 > 660) y = drag.y - 52;
+  char file[64];
+  fs_petscii_name_to_display(entry->name, file, sizeof file);
+  Uint32 tint = studio_target(drag.x, drag.y) ? ACCENT : SOFT;
+  panel(x, y, 211, 36, 4, tint, BASE);
+  icon(x + 8, y + 7, COPY, tint);
+  label(x + 39, y + 18, file, 15, CODE, INK, 165);
 }
 
 static void disk_studio(void) {
@@ -1782,35 +1827,54 @@ static void disk_studio(void) {
   }
   enum { UNDO_DEPTH = 8, UNDO_LAST = 85 };
   DiskImage *undo[UNDO_DEPTH];
-  int depth = 0;
+  int depth = 0, first = 0, added_row = -1;
+  StudioDrag drag = {0};
   Dir *preview = dir_read_image(disk);
   const char *status = NULL;
   while (preview && start_dialog("Disk Studio", 1)) {
     char info[112];
-    label(88, 116, leaf, 17, BOLD, INK, 370);
+    if (selected < first) first = selected;
+    if (selected >= first + 8) first = selected - 7;
+    int dropping = drag.active && studio_target(drag.x, drag.y);
+    if (dropping) panel(480, 84, 420, 430, 5, ACCENT, SUBTLE);
+    label(88, 116, leaf, 17, BOLD, INK, 360);
     label(494, 116, file_leaf(output), 17, BOLD, MINT, 376);
-    icon(467, 106, ARROW, ACCENT);
+    int over = n && area(STUDIO_COPY, 451, 95, 40, 40);
+    if (over) rect(451, 95, 40, 40, 4, SELECTED);
+    icon(461, 105, ARROW, over ? INK : ACCENT);
     rect(479, 151, 1, 335, 0, EDGE);
     snprintf(info, sizeof info, "%d / %d", n ? selected + 1 : 0, n);
     label(89, 147, info, 14, MONO, SOFT, 350);
     snprintf(info, sizeof info, "+%d    /    %d %s", additions, disk->blocksfree,
              T("blocks free", "lediga block", "Blöcke frei"));
     label(494, 147, info, 14, MONO, ACCENT, 350);
-    studio_rows(fsel->dir, 85, selected, 1);
-    studio_rows(preview, 494, preview->numentries - 3, 0);
-    buttons(status ? status
-                   : T("Drag right or press Space to copy. Enter saves a new disk.",
-                       "Dra åt höger eller tryck mellanslag. Enter sparar en ny disk.",
-                       "Nach rechts ziehen oder Leertaste. Enter speichert die Kopie."),
-            additions ? T("Save copy", "Spara kopia", "Kopie speichern") : NULL, 0);
+    studio_rows(fsel->dir, 85, selected, first, 1);
+    studio_rows(preview, 494, added_row, added_row >= 8 ? added_row - 7 : 0, 0);
+    if (preview->numentries <= 2)
+      label(511, 271, T("Drop files here", "Släpp filer här", "Dateien hier ablegen"), 16, CODE,
+            dropping ? ACCENT : DIM, 351);
+    const char *hint =
+        dropping ? T("Release to copy", "Släpp för att kopiera", "Zum Kopieren loslassen")
+        : drag.active
+            ? T("Drag onto the right disk. Esc cancels.", "Dra till höger disk. Esc avbryter.",
+                "Auf die rechte Disk ziehen. Esc bricht ab.")
+        : status ? status
+                 : T("Drag right or press Space to copy. Enter saves a new disk.",
+                     "Dra åt höger eller tryck mellanslag. Enter sparar en ny disk.",
+                     "Nach rechts ziehen oder Leertaste. Enter speichert die Kopie.");
+    buttons(hint, additions ? T("Save copy", "Spara kopia", "Kopie speichern") : NULL, 0);
     if (depth)
       button(UNDO_LAST, 313, 246, T("Backspace   Undo", "Backsteg   Ångra", "Rücktaste   Zurück"),
              SUBTLE);
+    if (drag.active) studio_pointer_label(drag, entries[selected]);
     SDL_keysym k;
-    int id = read_event(&k);
+    int id = form_event_with_drag(&k, 0, &drag);
     if (id == GO_BACK) break;
-    if (depth && (id == UNDO_LAST || k.sym == SDLK_BACKSPACE ||
-                  (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
+    if (id == STUDIO_CANCEL) {
+      status = NULL;
+    } else if (depth && (id == UNDO_LAST || k.sym == SDLK_BACKSPACE ||
+                         (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
+      added_row = -1;
       di_free_image(disk);
       disk = undo[--depth];
       --additions;
@@ -1822,7 +1886,13 @@ static void disk_studio(void) {
       status = T("Cannot save. Check the output name and permissions.",
                  "Kan inte spara. Kontrollera namn och behörighet.",
                  "Speichern fehlgeschlagen. Name und Rechte prüfen.");
-    } else if (n && (id == STUDIO_DROP || k.sym == SDLK_SPACE)) {
+    } else if (n && (id == STUDIO_DROP || id == STUDIO_COPY || k.sym == SDLK_SPACE)) {
+      if (!di_entry_info(disk, entries[selected]->rawname, NULL, NULL, NULL, NULL)) {
+        status = T("A file with this name is already on the right disk.",
+                   "En fil med samma namn finns redan på höger disk.",
+                   "Eine Datei mit diesem Namen ist bereits auf der rechten Disk.");
+        continue;
+      }
       unsigned char *data = NULL;
       int bytes = read_selected_entry(entries[selected], &data);
       DiskImage *next =
@@ -1838,14 +1908,21 @@ static void disk_studio(void) {
         ++additions;
         dir_free(preview);
         preview = dir_read_image(disk);
-        status = NULL;
+        /* A scratched directory slot can be reused before the last entry. */
+        added_row = 0;
+        for (DirEntry *e = preview ? preview->firstentry : NULL; e; e = e->next) {
+          if (e->pseudo) continue;
+          if (!memcmp(e->rawname, entries[selected]->rawname, 16)) break;
+          ++added_row;
+        }
+        status = T("File added. Enter saves a new disk.", "Filen är tillagd. Enter sparar en ny disk.",
+                   "Datei hinzugefügt. Enter speichert die Kopie.");
       } else
         status = T("Cannot copy. Check the name, free space and source.",
                    "Kan inte kopiera. Kontrollera namn, ledigt utrymme och källa.",
                    "Name, Platz und Quelldatei prüfen.");
     } else if (id >= FIRST && id < FIRST + 8) {
-      selected = (selected >= 8 ? selected - 7 : 0) + id - FIRST;
-      studio_drag = 1;
+      selected = first + id - FIRST;
       status = NULL;
     } else if (k.sym == SDLK_UP && selected)
       --selected;
@@ -1856,7 +1933,6 @@ static void disk_studio(void) {
     else if (k.sym == SDLK_END && n)
       selected = n - 1;
   }
-  studio_drag = 0;
   if (preview) dir_free(preview);
   while (depth)
     di_free_image(undo[--depth]);

@@ -47,6 +47,22 @@ static void form_click(int x, int y) {
   ev.button.y = gfx_terminal_top() + y * menu_composite->h / 672;
   assert(workspace_event(&ev));
 }
+static void studio_pointer(Uint8 type, int x, int y) {
+  SDL_Event ev = {0};
+  SDL_Surface *screen = SDL_GetVideoSurface();
+  ev.type = type;
+  if (type == SDL_MOUSEMOTION) {
+    ev.motion.state = SDL_BUTTON_LMASK;
+    ev.motion.x = x * screen->w / 960;
+    ev.motion.y = y * screen->h / 672;
+  } else {
+    ev.button.button = SDL_BUTTON_LEFT;
+    ev.button.x = x * screen->w / 960;
+    ev.button.y = y * screen->h / 672;
+  }
+  assert(SDL_PushEvent(&ev) == 0);
+}
+
 static void member_checks(int argc, char **argv) {
   /* A regular directory, data file and several disk formats. Track
    * selection by row in the real browser, including its click handlers. */
@@ -142,6 +158,28 @@ static void member_checks(int argc, char **argv) {
   key(SDLK_ESCAPE, 0);
   assert(signal_menu_event(&ev) && access(exported, F_OK));
   key(SDLK_RETURN, 13);
+  click_at(115, 191);
+  studio_pointer(SDL_MOUSEMOTION, 654, 107);
+  studio_pointer(SDL_MOUSEBUTTONUP, 654, 107); /* destination header */
+  click_at(140, 351);
+  studio_pointer(SDL_MOUSEMOTION, 654, 107);
+  key(SDLK_ESCAPE, 0);
+  studio_pointer(SDL_MOUSEBUTTONUP, 654, 107);
+  click_at(140, 351);
+  SDL_Event lost = {0};
+  lost.type = SDL_ACTIVEEVENT;
+  lost.active.state = SDL_APPINPUTFOCUS;
+  assert(SDL_PushEvent(&lost) == 0);
+  studio_pointer(SDL_MOUSEBUTTONUP, 654, 107);
+  click_at(155, 311);
+  key(SDLK_DOWN, 0); /* moving the cursor must not change the dragged file */
+  studio_pointer(SDL_MOUSEMOTION, 667, 318);
+  studio_pointer(SDL_MOUSEBUTTONUP, 667, 318); /* destination body */
+  click_at(140, 351);
+  studio_pointer(SDL_MOUSEMOTION, 630, 333);
+  studio_pointer(SDL_MOUSEBUTTONUP, 630, 530); /* outside */
+  click_at(155, 231);
+  studio_pointer(SDL_MOUSEBUTTONUP, 155, 231);
   key(SDLK_SPACE, 32);
   key(SDLK_DOWN, 0);
   key(SDLK_SPACE, 32);
@@ -154,6 +192,13 @@ static void member_checks(int argc, char **argv) {
   di = di_load_image(second);
   assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62 && !di_free_image(di));
   di = di_load_image(exported);
+  di_rawname_from_name(raw, "INTRO");
+  assert(di && !di_entry_info(di, raw, NULL, NULL, NULL, NULL));
+  di_rawname_from_name(raw, "READ ME");
+  int type;
+  assert(!di_entry_info(di, raw, &type, NULL, NULL, NULL) && type == T_SEQ);
+  di_rawname_from_name(raw, "DISK TWO");
+  assert(di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62);
   di_rawname_from_name(raw, "TUNE.SID");
   assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62);
   di_rawname_from_name(raw, "RUN ME");
@@ -165,7 +210,7 @@ static void member_checks(int argc, char **argv) {
   assert(!di_close(verify) && !di_free_image(di));
   di = di_working_copy(second);
   assert(di && !di_export_new(di, exported) && !di_free_image(di));
-  puts("Disk Studio: cancel, copy D64 to D81, undo, duplicate and output collision passed");
+  puts("Disk Studio: D64 to D81, drag, header drop, cancel, focus loss, undo and duplicate passed");
   char player[512], tune[512];
   snprintf(player, sizeof player, "%s/vsid", folder);
   assert(!link(script, player));
