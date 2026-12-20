@@ -2,7 +2,9 @@ name: build
 
 on:
   push:
-    branches: ['**']     # not tags: a release push used to run everything twice
+    branches: ['**']
+    tags: ['v*-beta.*']
+  workflow_dispatch:
   pull_request:
 
 permissions:
@@ -24,6 +26,17 @@ jobs:
         run: make test test-signal test-tls
       - name: Build Signal Debian package
         run: bash scripts/package-signal-linux.sh
+      - name: Test the packaged Linux application
+        run: |
+          set -eu
+          tmp=$(mktemp -d)
+          dpkg-deb -x dist/CGTerm-Signal-*.deb "$tmp/root"
+          cd "$tmp"
+          mkdir home
+          HOME="$tmp/home" SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy CGTERM_ORBIT_PREVIEW="$tmp/signal.png" \
+            timeout 30s "$tmp/root/usr/bin/cgterm-signal" -s
+          test -s signal.png
+          test -s home/.cgterm-signal/.cgtermrc
       - name: Source tarball builds and installs
         run: |
           make dist-src
@@ -73,6 +86,28 @@ jobs:
             grep -q "win32/$f" zip.txt || { echo "missing from the zip: $f"; exit 1; }
           done
 
+      - name: Pass installer to the Windows integration test
+        uses: actions/upload-artifact@v4
+        with:
+          name: signal-setup
+          path: dist/CGTerm-Signal-Setup.exe
+          if-no-files-found: error
+          retention-days: 1
+
+  windows-installer:
+    needs: windows-release-cross
+    runs-on: windows-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: signal-setup
+          path: dist
+      - name: Install, open, reinstall and remove the packaged client
+        shell: pwsh
+        run: ./tests/windows-installer.ps1
+
   macos:
     runs-on: macos-latest
     timeout-minutes: 30
@@ -84,6 +119,12 @@ jobs:
         run: make
       - name: Regression tests
         run: make test test-signal test-tls
+
+      - name: Verify the Mac bundle, icon, disk image and offline launch
+        run: |
+          brew install dylibbundler
+          bash scripts/package-macos.sh --signal
+          bash tests/macos-bundle.sh
 
   windows-mingw:
     runs-on: windows-latest

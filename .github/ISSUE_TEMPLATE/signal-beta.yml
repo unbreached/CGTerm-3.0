@@ -1,0 +1,41 @@
+name: Signal beta feedback
+description: Report a problem with the CGTerm Signal desktop beta.
+title: "[Signal beta] "
+body:
+  - type: markdown
+    attributes:
+      value: |
+        This is a public report. Remove addresses, logins, messages and account details from screenshots. Keep your profile, backups, logs and recordings private. Use a private channel for sensitive security reports.
+  - type: input
+    id: version
+    attributes:
+      label: Signal version
+      description: Include the beta number from About CGTerm.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS, CPU and package
+      placeholder: Debian 12, x86-64, .deb
+    validations:
+      required: true
+  - type: input
+    id: mode
+    attributes:
+      label: Terminal profile, keyboard layout, display scale
+      placeholder: C64 ROM 40x25, Swedish Mac, 3x
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Include the keys or mouse actions, number of tabs and whether radio was on.
+    validations:
+      required: true
+  - type: textarea
+    id: result
+    attributes:
+      label: What happened and what did you expect?
+      description: Mention how often it happens and whether the same steps work in an earlier build.
+    validations:
+      required: true

@@ -37,7 +37,9 @@ LangString DesktopLabel ${LANG_SWEDISH} "Skapa en genväg på skrivbordet"
 LangString DesktopLabel ${LANG_GERMAN} "Desktopverknüpfung erstellen"
 
 Function .onInit
+  IfSilent done
   !insertmacro MUI_LANGDLL_DISPLAY
+  done:
 FunctionEnd
 Function DesktopIcon
   CreateShortcut "$DESKTOP\${PRODUCT}.lnk" "$INSTDIR\cgterm-signal.exe"
