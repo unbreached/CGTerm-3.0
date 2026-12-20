@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <SDL.h>
 #include "signal_forms.h"
+#include "board_tabs.h"
 #include "config.h"
 #include "signal_draw.h"
 #include "signal_scene.h"
@@ -70,12 +71,13 @@ static int form_event(SDL_keysym *key, int animate) {
   paint_end(s, 0);
   memset(key, 0, sizeof *key);
   for (;;) {
+    tabs_idle();
     if (animate) {
       if (!SDL_PollEvent(&ev)) {
         SDL_Delay(32);
         return 0;
       }
-    } else if (!SDL_WaitEvent(&ev))
+    } else if (!tabs_wait(&ev))
       return GO_BACK;
     if (ev.type == SDL_QUIT) {
       SDL_PushEvent(&ev);

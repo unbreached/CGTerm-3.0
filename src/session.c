@@ -142,7 +142,7 @@ void session_status_tick(void) {
     }
   } else if (cfg_reconnect && cfg_host && cfg_nextreconnect) {
     unsigned int t = timer_get_ticks();
-    unsigned int left_ms = cfg_nextreconnect > t ? cfg_nextreconnect - t : 0;
+    unsigned int left_ms = (int)(cfg_nextreconnect - t) > 0 ? cfg_nextreconnect - t : 0;
     snprintf(left, sizeof(left), "redial in %us", (left_ms + 999) / 1000);
   } else {
     snprintf(left, sizeof(left), "offline");

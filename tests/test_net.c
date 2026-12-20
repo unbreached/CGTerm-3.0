@@ -138,6 +138,35 @@ int main(void) {
   n += take(in + n, (int)sizeof in - n, net_receive);
   CHECK(n == 1 && in[0] == 'x', "a command split across reads is still parsed");
 
+  puts("[Desktop and background negotiation]");
+  cfg_columns = 80; cfg_rows = 50;
+  fresh(1);
+  put("\xff\xfd",2);
+  net_poll_desktop();
+  net_select_tab(1);
+  cfg_columns = 40; cfg_rows = 25; cfg_termmode = 0;
+  put("\x1f" "a\xff\xff" "b\xff\xfa\x18\x01\xff\xf0",11);
+  CHECK(net_poll_tab(0) == 1, "idle Telnet preserves unread terminal data");
+  n = sent(out, sizeof out);
+  CHECK(n == 22 && !memcmp(out, "\xff\xfb\x1f\xff\xfa\x1f\x00\x50\x00\x32\xff\xf0\xff\xfa\x18\x00" "ANSI\xff\xf0",22),
+        "background negotiation uses its own 80x50 grid and terminal type");
+  net_select_tab(0);
+  CHECK(net_receive_raw() == 'a' && net_receive() == 255 && net_receive_raw() == 'b' &&
+        net_receive() == -1, "unescape data exactly once when switching to a transfer");
+  fresh(0);
+  put("u\xff\xfb\x01", 4);
+  net_poll_desktop();
+  CHECK(sent(out,sizeof out) == 0 && take(in,sizeof in,net_receive_raw) == 4 &&
+        !memcmp(in,"u\xff\xfb\x01",4), "unnegotiated raw transfers survive a menu");
+  fresh(1);
+  put("\xff\xfa\x18",3);
+  memset(in,'q',5000); put(in,5000);
+  net_select_tab(1);
+  for (i=0;i<6;i++) net_poll_tab(0);
+  CHECK(!net_connected() && net_poll_tab(0) == -1, "malformed background negotiation isolated");
+  net_select_tab(0);
+  CHECK(net_receive()==-2 && !net_connected(), "drop reported only on resuming the idle tab");
+
   puts("[Background tab buffering]");
   fresh(0);
   put("abc", 3);

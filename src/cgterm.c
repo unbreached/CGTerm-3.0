@@ -490,8 +490,8 @@ int main(int argc, char *argv[]) {
     int private_input = 0;
     if (orbit_enabled) orbit_back_tick();
 
-    if (timer_get_ticks() > lastvbl + 20) {
-      if (timer_get_ticks() > lastvbl + 40) {
+    if (timer_get_ticks() - lastvbl > 20) {
+      if (timer_get_ticks() - lastvbl > 40) {
 	lastvbl = timer_get_ticks();
       } else {
 	lastvbl += 20;
@@ -510,7 +510,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (!net_connected() && cfg_host && cfg_reconnect && cfg_nextreconnect) {
-      if (timer_get_ticks() > cfg_nextreconnect) {
+      if ((Sint32)(timer_get_ticks() - cfg_nextreconnect) >= 0) {
 	if (net_connect(cfg_host, cfg_port, &print_net_status)) {
 	  term_msg(0, "Reconnect failed.");
 	  gfx_vbl();
@@ -520,7 +520,7 @@ int main(int argc, char *argv[]) {
     }
 
     if (cfg_senddelay) {
-      if (timer_get_ticks() > lastsend + cfg_senddelay) {
+      if (timer_get_ticks() - lastsend > (unsigned)cfg_senddelay) {
           k = main_getkey();
       } else {
 	k = 0;
@@ -534,7 +534,7 @@ int main(int argc, char *argv[]) {
      * terminal has focus; bytes flow through the same send path as typing. */
     if (!k && net_connected() && kbd_focus == FOCUS_TERM && clipboard_paste_pending()) {
       unsigned int pace = cfg_senddelay > 8 ? (unsigned int)cfg_senddelay : 8;
-      if (timer_get_ticks() > lastsend + pace) {
+      if (timer_get_ticks() - lastsend > pace) {
         int pb = clipboard_paste_byte();
         if (pb > 0) {
           k = cfg_display == ATARI_800 && pb == 13 ? 0x9b : (unsigned char)pb;

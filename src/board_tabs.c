@@ -71,6 +71,26 @@ void tabs_poll(void) {
   }
 }
 
+/* Menu event loops keep servicing the sockets at the terminal frame rate.
+ * Never consume a menu event on the application's behalf. */
+void tabs_idle(void) {
+  static Uint32 last;
+  Uint32 now = SDL_GetTicks();
+  if (now - last < 20) return;
+  last = now;
+  tabs_poll();
+  if (net_connected()) net_poll_desktop();
+}
+
+int tabs_wait(SDL_Event *event) {
+  while (net_connected() || count > 1) {
+    tabs_idle();
+    if (SDL_PollEvent(event)) return 1;
+    SDL_Delay(10);
+  }
+  return SDL_WaitEvent(event);
+}
+
 /* The foreground alone owns input and recording. Never replay a keystroke,
  * script, file or transfer approval against a different endpoint. */
 static void end_input(int stop_capture) {
@@ -98,8 +118,8 @@ static void remember_current(void) {
 
 static void select_slot(int slot, int fresh, int mode) {
   end_input(!fresh || net_connected());
-  cfg_termmode = profile_ansi(mode);
   net_select_tab(slot);
+  cfg_termmode = profile_ansi(mode);
   ansi_select_tab(slot, fresh);
   kernal_select_tab(slot, fresh);
   ++revision;
@@ -112,6 +132,7 @@ int tabs_activate(int index) {
   BoardTab *b = &saved[slot];
   int keep = net_connected();
   if (keep) remember_current();
+  net_snapshot_geometry();
   if (!gfx_select_tab(slot, 0, b->columns, b->mode)) return 0;
   if (!keep) {
     /* Closing a call, or leaving a dropped/failed call, removes only that tab. */
@@ -146,6 +167,7 @@ int tabs_prepare(int mode, int replace) {
     for (slot = 0; slot < MAX_BOARD_TABS && used[slot]; ++slot) {}
     remember_current();
   }
+  net_snapshot_geometry();
   if (!gfx_select_tab(slot, 1, columns, mode)) return 0;
   if (add) {
     current = count++;

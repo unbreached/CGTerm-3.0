@@ -533,6 +533,54 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   assert(choose_call(&second) == KEEP_CALL);
   assert(!tabs_prepare(0, 0) && tabs_count() == MAX_BOARD_TABS && net_connected());
   int active_port = cfg_port;
+  /* Optional unattended exercise. Only the test's four loopback boards
+   * participate. Keep each peer's marker separate during the entire run. */
+  const char *duration = getenv("CGTERM_SOAK_SECONDS");
+  if (duration && *duration) {
+    long seconds = strtol(duration, NULL, 10);
+    assert(seconds > 0 && seconds <= 86400);
+    peers[0] = first_peer;
+    Uint32 start = SDL_GetTicks(), next = start;
+    unsigned rounds = 0;
+    do {
+      for (int i = 0; i < 4; ++i) {
+        char marker[128];
+        memset(marker, 'A' + i, sizeof marker);
+        assert(send(peers[i], marker, sizeof marker, 0) == sizeof marker);
+      }
+      for (int pass = 0; pass < 4; ++pass) {
+        int i = (pass + rounds) % 4;
+        tabs_poll();
+        assert(tabs_activate(i));
+        for (int n = 0; n < 128; ++n) {
+          int got = net_receive();
+          for (int wait = 0; got == -1 && wait < 500; ++wait) {
+            SDL_Delay(2);
+            got = net_receive();
+          }
+          assert(got == 'A' + i);
+        }
+        net_send('0'+i);
+        assert(recv(peers[i], data, 1, 0) == 1 && data[0] == '0'+i);
+        assert(tabs_count() == 4 && net_connected());
+      }
+      rounds++;
+      if (rounds == 1 || !(rounds % 60)) {
+        printf("Soak: %u s, %u tabs checked, %u bytes verified\n",
+               (SDL_GetTicks()-start)/1000, rounds*4, rounds*512);
+        fflush(stdout);
+      }
+      next += 1000;
+      while ((Sint32)(next - SDL_GetTicks()) > 0) {
+        SDL_Delay(20);
+        tabs_idle();
+        drain_window_events();
+      }
+      if ((Sint32)(SDL_GetTicks()-next) > 2000) next = SDL_GetTicks();
+    } while (SDL_GetTicks()-start < (Uint32)seconds * 1000);
+    assert(tabs_activate(3));
+    puts("Soak complete");
+  }
   /* A long label moves in its own viewport. Hover and animation must never
    * switch calls, resize the hit targets or send input to the socket. */
   assert(tab_offset(4000, 0) == 0 && tab_offset(1200, 25) == 0);

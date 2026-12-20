@@ -61,13 +61,18 @@ int net_user_hangup;
 enum { TN_DATA = 0, TN_IAC, TN_OPT, TN_SB_OPT, TN_SB_DATA };
 
 /* Each tab owns its transport, unread bytes and partially received Telnet
- * commands. Only the foreground stream runs protocol handlers or callbacks. */
+ * commands. Only the foreground stream may trigger application callbacks. */
 typedef struct {
   SOCKET conn;
   CURL *tls;
   void (*net_status)(int, char *);
   unsigned char buffer[64 * BUFSIZE];
   int offset, buflen, eof;
+  /* During desktop and tab idle time, parse only Telnet framing. Keep
+   * application bytes separate so a resumed transfer never sees IAC twice. */
+  unsigned char ready[64 * BUFSIZE], replies[4096];
+  unsigned first, pending, reply_len;
+  int columns, rows, ansi;
   int tn_offered_ttype, tn_offered_naws, tn_offered_sga, tn_naws_agreed;
   int tn_state;
   int tn_cmd;          /* WILL/WONT/DO/DONT while in TN_OPT */
@@ -86,6 +91,13 @@ static NetStream streams[MAX_BOARD_TABS] = {
   { .conn = INVALID_SOCKET, .tn_pushback = -1 }
 };
 static NetStream *stream = streams;
+static int servicing;
+
+static void remember_geometry(void) {
+  stream->columns = cfg_columns;
+  stream->rows = cfg_rows;
+  stream->ansi = cfg_termmode == 1;
+}
 static int initialized_slots[MAX_BOARD_TABS] = {1};
 
 void net_select_tab(int slot) {
@@ -210,10 +222,12 @@ fail:
 
 static int tn_may_start(void) {
   return stream->net_telnet_seen ||
-         stream->tn_data_bytes < (cfg_termmode == 1 ? TN_DETECT_WINDOW_ANSI : TN_DETECT_WINDOW);
+         stream->tn_data_bytes < ((servicing ? stream->ansi : cfg_termmode == 1) ? TN_DETECT_WINDOW_ANSI : TN_DETECT_WINDOW);
 }
 
 static void net_reset_telnet(void) {
+  remember_geometry();
+  stream->first = stream->pending = stream->reply_len = 0;
   stream->tn_state = TN_DATA;
   stream->tn_cmd = stream->tn_sb_opt = stream->tn_sb_prev = stream->tn_sb_iter = 0;
   stream->net_telnet_seen = 0;
@@ -229,7 +243,7 @@ static signed int net_raw_byte(void);
  * EAGAIN (peer not reading, kernel buffer full) waits for writability
  * instead of silently dropping the bytes - a dropped byte inside a Punter
  * or XMODEM block corrupts the transfer. Hard errors disconnect. */
-static int net_write(const unsigned char *p, int n) {
+static int write_all(const unsigned char *p, int n) {
   int total = 0;
   Uint32 last_progress = SDL_GetTicks();
 
@@ -292,9 +306,47 @@ static int net_write(const unsigned char *p, int n) {
 }
 
 
+/* Protocol replies have priority over the next user write. The maximum
+ * reply is ten bytes and negotiation is capped at 256 replies per call. */
+static int net_write(const unsigned char *p, int n) {
+  if (servicing) {
+    if ((unsigned)n > sizeof stream->replies - stream->reply_len) {
+      stream->eof = 1;
+      return 0;
+    }
+    memcpy(stream->replies + stream->reply_len, p, n);
+    stream->reply_len += n;
+    return 1;
+  }
+  if (stream->reply_len) {
+    if (!write_all(stream->replies, stream->reply_len)) return 0;
+    stream->reply_len = 0;
+  }
+  return write_all(p, n);
+}
+
+/* Never let a stalled sender block the foreground. */
+static void flush_replies(NetStream *s) {
+  if (!s->reply_len || s->eof) return;
+  int n;
+  if (s->tls) {
+    size_t sent = 0;
+    CURLcode rc = curl_easy_send(s->tls, s->replies, s->reply_len, &sent);
+    if (rc == CURLE_AGAIN) return;
+    n = rc == CURLE_OK ? (int)sent : -1;
+  } else {
+    n = (int)send(s->conn, (const char *)s->replies, s->reply_len, SEND_FLAGS);
+    if (n < 0 && (WOULDBLOCK() || errno == EINTR)) return;
+  }
+  if (n <= 0) { s->eof = 1; return; }
+  s->reply_len -= n;
+  memmove(s->replies, s->replies + n, s->reply_len);
+}
+
 static void net_send_naws_sb(void) {
   unsigned char naws[9] = {0xFF, 0xFA, 0x1F,
-    0, (unsigned char)cfg_columns, 0, (unsigned char)cfg_rows,
+    0, (unsigned char)(servicing ? stream->columns : cfg_columns),
+    0, (unsigned char)(servicing ? stream->rows : cfg_rows),
     0xFF, 0xF0};
   net_write(naws, 9);
 }
@@ -685,7 +737,7 @@ static int fill_stream(NetStream *s) {
   } else {
     n = recv(s->conn, (char *)dst, room, 0);
     if (n < 0 && (WOULDBLOCK() || errno == EINTR)) return -1;
-    if (n < 0 && s == stream && s->net_status)
+    if (n < 0 && !servicing && s == stream && s->net_status)
       s->net_status(2, (char *)net_errstr(net_lasterr()));
   }
   if (n <= 0) {
@@ -696,14 +748,50 @@ static int fill_stream(NetStream *s) {
   return n;
 }
 
-/* Called only for an allocated background slot. EOF follows buffered data
- * when the tab is resumed, so final messages are never silently discarded. */
+static signed int net_telnet_byte(void);
+
+/* Called on the SDL thread. No application callback or blocking write is
+ * allowed while the parser points at another tab. Raw boards stay byte-exact
+ * until the peer actually starts a Telnet negotiation. */
+static int service_stream(NetStream *s) {
+  if (s->conn == INVALID_SOCKET) return -1;
+  NetStream *active = stream;
+  servicing = 1;
+  stream = s;
+  if (s->pending < sizeof s->ready && (!s->net_telnet_seen || s->buflen < BUFSIZE)) fill_stream(s);
+  for (int i = 0; i < BUFSIZE && s->pending < sizeof s->ready && s->buflen; ++i) {
+    if (!s->net_telnet_seen && s->tn_state == TN_DATA) {
+      const unsigned char *p = s->buffer + s->offset;
+      if (s->tn_pushback >= 0 || !tn_may_start() || s->buflen < 2 ||
+          p[0] != 255 || p[1] < 250 || p[1] > 254) break;
+    }
+    int c = net_telnet_byte();
+    if (c < 0) break;
+    s->ready[(s->first + s->pending++) % sizeof s->ready] = (unsigned char)c;
+  }
+  flush_replies(s);
+  stream = active;
+  servicing = 0;
+  return s->eof ? -1 : (s->pending || s->buflen);
+}
+
 int net_poll_tab(int slot) {
-  if ((unsigned)slot >= MAX_BOARD_TABS || !initialized_slots[slot]) return -1;
-  NetStream *s = &streams[slot];
-  if (s == stream || s->conn == INVALID_SOCKET) return -1;
-  fill_stream(s);
-  return s->eof ? -1 : s->buflen > 0;
+  if ((unsigned)slot >= MAX_BOARD_TABS || !initialized_slots[slot] || &streams[slot] == stream) return -1;
+  return service_stream(&streams[slot]);
+}
+
+void net_snapshot_geometry(void) { remember_geometry(); }
+
+void net_poll_desktop(void) {
+  remember_geometry();
+  service_stream(stream);
+}
+
+static int queued_byte(void) {
+  --stream->pending;
+  int c = stream->ready[stream->first];
+  stream->first = (stream->first + 1) % sizeof stream->ready;
+  return c;
 }
 
 static signed int net_raw_byte(void) {
@@ -714,6 +802,7 @@ static signed int net_raw_byte(void) {
   }
   if (!ISCONNECTED()) return -2;
   if (!stream->buflen) {
+    if (servicing) return -1;
     int n = fill_stream(stream);
     if (n == -2) net_disconnect();
     if (n < 0) return n;
@@ -723,8 +812,6 @@ static signed int net_raw_byte(void) {
 }
 
 
-static signed int net_telnet_byte(void);
-
 /* Byte receive for file transfer protocols. On a peer that never negotiated
  * Telnet every byte (including 0xFF) is passed through untouched. On a
  * Telnet peer the IAC layer is still applied, because such a server sends a
@@ -732,6 +819,8 @@ static signed int net_telnet_byte(void);
  * passing those through raw corrupts Punter/XMODEM blocks (and is the
  * mirror image of net_send(), which doubles outgoing 0xFF on such links). */
 signed int net_receive_raw(void) {
+  flush_replies(stream);
+  if (stream->pending) return queued_byte();
   if (stream->net_telnet_seen) {
     return net_telnet_byte();
   }
@@ -747,6 +836,8 @@ signed int net_receive_raw(void) {
 
 
 signed int net_receive(void) {
+  flush_replies(stream);
+  if (stream->pending) return queued_byte();
   return net_telnet_byte();
 }
 
@@ -863,7 +954,7 @@ static signed int net_telnet_byte(void) {
         if (stream->tn_sb_opt == 0x18 && stream->tn_sb_first == 0x01 && stream->tn_replies < TN_MAX_REPLIES) {
           ++stream->tn_replies;
           /* CBM identifies us as a C64 client in PETSCII mode; ANSI otherwise */
-          const char *ttype = cfg_termmode == 1 ? "ANSI" : "CBM";
+          const char *ttype = (servicing ? stream->ansi : cfg_termmode == 1) ? "ANSI" : "CBM";
           unsigned char resp[64];
           int len = 0, ti;
           resp[len++] = 0xFF; /* IAC */
@@ -884,7 +975,8 @@ static signed int net_telnet_byte(void) {
         stream->tn_sb_prev = c;
         if (++stream->tn_sb_iter >= 4096) {
           /* Unterminated subnegotiation — treat as protocol abuse. */
-          net_disconnect();
+          if (servicing) { stream->eof = 1; stream->buflen = 0; }
+          else net_disconnect();
           return -2;
         }
       }
@@ -929,6 +1021,7 @@ static void close_stream(NetStream *s) {
     CLOSESOCKET(s->conn);
   }
   s->conn = INVALID_SOCKET;
+  s->first = s->pending = s->reply_len = 0;
   s->buflen = s->offset = s->eof = 0;
 }
 

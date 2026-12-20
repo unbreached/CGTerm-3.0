@@ -504,7 +504,7 @@ static int choose_call(const Board *to) {
   int focus = max == NEW_TAB ? NEW_TAB : KEEP_CALL;
   int result = KEEP_CALL;
   SDL_Event ev;
-  while (draw_call(back, to, focus) && SDL_WaitEvent(&ev)) {
+  while (draw_call(back, to, focus) && tabs_wait(&ev)) {
     if (ev.type == SDL_QUIT) {
       SDL_PushEvent(&ev);
       break;
@@ -706,7 +706,7 @@ static void login_dialog(Board d) {
   while (login_draw(d, &form)) {
     SDL_Event e;
     int action = -1;
-    if (!SDL_WaitEvent(&e)) break;
+    if (!tabs_wait(&e)) break;
     if (e.type == SDL_QUIT) {
       SDL_PushEvent(&e);
       break;
@@ -883,7 +883,7 @@ static void photo_dialog(Board d, int capture_now) {
     action = 0;
     if (!photo_draw(d, state, state == REVIEW ? pending : original, hint)) break;
     for (;;) {
-      if (!SDL_WaitEvent(&e)) goto finish;
+      if (!tabs_wait(&e)) goto finish;
       if (e.type == SDL_QUIT) {
         SDL_PushEvent(&e);
         goto finish;
@@ -2915,13 +2915,14 @@ void orbit_show(void) {
     SDLKey key;
     int id = -1;
     memset(&sym, 0, sizeof(sym));
+    tabs_idle();
     if (dock_height) {
       if (timer_get_ticks() - last_frame >= 40) draw_dock(SDL_GetVideoSurface());
       if (!SDL_PollEvent(&ev)) {
         SDL_Delay(8);
         continue;
       }
-    } else if (!SDL_WaitEvent(&ev))
+    } else if (!tabs_wait(&ev))
       break;
     if (ev.type == SDL_QUIT) {
       command = SDLK_q;

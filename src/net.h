@@ -2,6 +2,8 @@ int net_curl_init(void);
 void net_close_tab(int slot);
 void net_select_tab(int slot);
 int net_poll_tab(int slot);
+void net_poll_desktop(void);
+void net_snapshot_geometry(void);
 int net_connect(const char *host, int port, void (*status)(int, char *));
 signed int net_receive(void);
 signed int net_receive_raw(void);
