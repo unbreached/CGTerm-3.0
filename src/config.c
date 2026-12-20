@@ -256,6 +256,7 @@ int cfg_splash = 1;
 int cfg_modem = 0;
 int cfg_splashfont = 6;  /* C64 Pro Mono */
 int cfg_gallery, cfg_theme, cfg_recovery;
+int cfg_check_updates = 1;
 int cfg_mono_ui = 1;  /* Use the bundled terminal typeface unless Inter was selected. */
 char cfg_board_tab[16];  /* Signal directory category, empty for automatic selection. */
 int cfg_menufont = 8;  /* Edit Undo */
@@ -793,6 +794,8 @@ signed int cfg_readconfig(char *configfile) {
         cfg_splashfont = strtol(value, (char **)NULL, 10);
         if (cfg_splashfont < 0 || cfg_splashfont > 20) cfg_splashfont = 0;
 
+    } else if (!strcmp(key, "checkupdates")) {
+        cfg_check_updates = !strcmp(value, "1");
     } else if (!strcmp(key, "tabrecovery")) {
         cfg_recovery = !strcmp(value, "1");
     } else if (!strcmp(key, "boardview")) {

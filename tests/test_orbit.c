@@ -887,19 +887,44 @@ int main(int argc, char **argv) {
     assert(hit(750, 43) == EXIT && hit(903, 23) == EXIT);
   }
   cfg_language = 0;
-  if (getenv("CGTERM_TEST_RELEASE_FEED")) {
-    Releases found;
-    ReleaseCheck *request = releases_start();
-    assert(request);
-    int status;
-    while (!(status = releases_poll(request, &found)))
-      SDL_Delay(20);
-    assert(status > 0 && found.stable[0]);
-    printf("Signal: read-only release check passed, stable %s beta %s\n", found.stable, found.beta);
-    releases_free(request);
-  }
+  assert(cfg_check_updates && releases_state() == RELEASE_IDLE);
+  assert(hit(680, 651) == OPEN_UPDATES && hit(445, 651) == PALETTE_TARGET);
+  click_at(680, 651);
+  click_at(317, 315);
   key(SDLK_ESCAPE, 0);
-  signal_releases();
+  key(SDLK_F12, 0);
+  orbit_show();
+  assert(!cfg_check_updates);
+#ifndef WINDOWS
+  char prefs[512];
+  cfg_user_file(prefs, sizeof prefs, "cgtermrc");
+  cfg_check_updates = 1;
+  assert(!cfg_readconfig(prefs) && !cfg_check_updates);
+#endif
+  releases_startup();
+  assert(releases_state() == RELEASE_IDLE);
+  key(SDLK_F11, 0);
+  key(SDLK_a, 'a');
+  key(SDLK_ESCAPE, 0);
+  key(SDLK_F12, 0);
+  orbit_show();
+  assert(cfg_check_updates && releases_state() == RELEASE_IDLE);
+  puts("Signal: Updates shortcut, saved preference and disabled startup check passed");
+  if (getenv("CGTERM_TEST_RELEASE_FEED")) {
+    releases_startup();
+    assert(releases_state() == RELEASE_CHECKING);
+    key(SDLK_ESCAPE, 0);
+    signal_releases();
+    while (releases_state() == RELEASE_CHECKING) {
+      tabs_idle();
+      SDL_Delay(20);
+    }
+    const Releases *found = releases_latest();
+    assert(releases_state() == RELEASE_READY && found->stable[0]);
+    releases_startup();
+    assert(releases_state() == RELEASE_READY);
+    printf("Signal: startup check passed, stable %s beta %s\n", found->stable, found->beta);
+  }
   {
     const char *names[300];
     for (int i = 0; i < 299; ++i)

@@ -3,6 +3,7 @@
 #include <string.h>
 #include <SDL.h>
 #include "board_tabs.h"
+#include "releases.h"
 #include "profiles.h"
 #include "config.h"
 #include "net.h"
@@ -144,12 +145,13 @@ void tabs_idle(void) {
   Uint32 now = SDL_GetTicks();
   if (now - last < 20) return;
   last = now;
+  releases_tick();
   tabs_poll();
   if (net_connected()) net_poll_desktop();
 }
 
 int tabs_wait(SDL_Event *event) {
-  while (net_connected() || count > 1) {
+  while (net_connected() || count > 1 || releases_state() == RELEASE_CHECKING) {
     tabs_idle();
     if (SDL_PollEvent(event)) return 1;
     SDL_Delay(10);

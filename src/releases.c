@@ -1,9 +1,10 @@
-/* Manual, read-only release lookup. Never follow URLs from the feed, run
+/* Read-only release lookup. Never follow URLs from the feed, run
  * an installer or transmit the user's profile, platform or installed version. */
 #include <curl/curl.h>
 #include <stdlib.h>
 #include <string.h>
 #include "net.h"
+#include "config.h"
 #include "version.h"
 #include "releases.h"
 
@@ -68,13 +69,13 @@ int releases_parse(const char *feed, const char *installed, Releases *out) {
   return *out->beta || *out->stable;
 }
 
-struct ReleaseCheck {
+typedef struct {
   CURL *easy;
   CURLM *multi;
   int attached;
   size_t used;
   char data[512 * 1024];
-};
+} ReleaseCheck;
 
 static size_t receive(char *data, size_t size, size_t count, void *arg) {
   ReleaseCheck *r = arg;
@@ -84,7 +85,7 @@ static size_t receive(char *data, size_t size, size_t count, void *arg) {
   return size * count;
 }
 
-void releases_free(ReleaseCheck *r) {
+static void releases_free(ReleaseCheck *r) {
   if (!r) return;
   if (r->attached) curl_multi_remove_handle(r->multi, r->easy);
   if (r->easy) curl_easy_cleanup(r->easy);
@@ -92,7 +93,7 @@ void releases_free(ReleaseCheck *r) {
   free(r);
 }
 
-ReleaseCheck *releases_start(void) {
+static ReleaseCheck *releases_start(void) {
   if (!net_curl_init()) return NULL;
   ReleaseCheck *r = calloc(1, sizeof *r);
   if (!r) return NULL;
@@ -120,7 +121,7 @@ fail:
   return NULL;
 }
 
-int releases_poll(ReleaseCheck *r, Releases *out) {
+static int releases_poll(ReleaseCheck *r, Releases *out) {
   int running, left;
   long status = 0;
   if (!r || curl_multi_perform(r->multi, &running) != CURLM_OK) return -1;
@@ -130,4 +131,52 @@ int releases_poll(ReleaseCheck *r, Releases *out) {
       curl_easy_getinfo(r->easy, CURLINFO_RESPONSE_CODE, &status) != CURLE_OK || status != 200)
     return -1;
   return releases_parse(r->data, CGTERM_VERSION_LABEL, out) ? 1 : -1;
+}
+
+static ReleaseCheck *active;
+static Releases latest;
+static ReleaseState state;
+
+ReleaseState releases_state(void) { return state; }
+const Releases *releases_latest(void) { return &latest; }
+
+static void release_cleanup(void) {
+  releases_free(active);
+  active = NULL;
+}
+
+void releases_check(void) {
+  static int registered;
+  if (active) return;
+  active = releases_start();
+  /* Register after curl initialization so the handle is freed first at exit. */
+  if (active && !registered) {
+    if (atexit(release_cleanup))
+      release_cleanup();
+    else
+      registered = 1;
+  }
+  state = active ? RELEASE_CHECKING : RELEASE_FAILED;
+}
+
+void releases_startup(void) {
+  if (!cfg_signal_profile || !cfg_check_updates || state != RELEASE_IDLE ||
+      getenv("CGTERM_ORBIT_PREVIEW"))
+    return;
+  /* A synchronous resolver may block the first frame even with curl multi. */
+  if (!net_curl_init() || !(curl_version_info(CURLVERSION_NOW)->features & CURL_VERSION_ASYNCHDNS)) {
+    state = RELEASE_FAILED;
+    return;
+  }
+  releases_check();
+}
+
+void releases_tick(void) {
+  if (!active) return;
+  Releases found;
+  int result = releases_poll(active, &found);
+  if (!result) return;
+  release_cleanup();
+  if (result > 0) latest = found;
+  state = result > 0 ? RELEASE_READY : RELEASE_FAILED;
 }

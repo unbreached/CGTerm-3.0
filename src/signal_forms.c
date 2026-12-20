@@ -1395,26 +1395,24 @@ static void device_dialog(const char *dir, const char *name, const char *upload,
 void signal_ultimate(const char *dir, const char *name) { device_dialog(dir, name, name, NULL, 0); }
 
 void signal_releases(void) {
-  ReleaseCheck *request = NULL;
-  Releases found = {0};
-  const char *status = NULL;
+  const char *message = NULL;
   while (start(T("Updates", "Uppdateringar", "Updates"))) {
-    if (request) {
-      int result = releases_poll(request, &found);
-      if (result) {
-        releases_free(request);
-        request = NULL;
-        if (result < 0)
-          status = T("Could not check releases. Try again later.",
-                     "Kunde inte söka efter versioner. Försök igen senare.",
-                     "Abruf fehlgeschlagen. Später erneut versuchen.");
-        else if (found.newer_stable || found.newer_beta)
-          status = T("New version available on GitHub.", "Ny version finns på GitHub.",
-                     "Neue Version auf GitHub verfügbar.");
-        else
-          status = T("No newer version in the release feed.", "Ingen nyare version i flödet.",
-                     "Keine neuere Version im Feed.");
-      }
+    ReleaseState state = releases_state();
+    const Releases found = *releases_latest();
+    const char *status = message;
+    if (!status) {
+      if (state == RELEASE_CHECKING)
+        status = T("Checking GitHub...", "Söker på GitHub...", "Prüfe GitHub...");
+      else if (state == RELEASE_FAILED)
+        status = T("Could not check releases. Try again later.",
+                   "Kunde inte söka efter versioner. Försök igen senare.",
+                   "Abruf fehlgeschlagen. Später erneut versuchen.");
+      else if (found.newer_stable || found.newer_beta)
+        status = T("New version available on GitHub.", "Ny version finns på GitHub.",
+                   "Neue Version auf GitHub verfügbar.");
+      else if (state == RELEASE_READY)
+        status = T("No newer version in the release feed.", "Ingen nyare version i flödet.",
+                   "Keine neuere Version im Feed.");
     }
     const char *labels[] = {T("Installed", "Installerad", "Installiert"),
                             T("Stable", "Stabil", "Stabil"), "Beta"};
@@ -1426,37 +1424,45 @@ void signal_releases(void) {
       label(184, y, labels[i], 17, UI, INK, 300);
       right(769, y, *versions[i] ? versions[i] : "-", 17, CODE, newer ? ACCENT : SOFT);
     }
-    rect(174, 299, 612, 1, 0, EDGE);
-    label(174, 337,
-          T("Check fetches the public release list from GitHub.",
-            "Sök hämtar den offentliga versionslistan från GitHub.",
-            "Prüfen ruft die öffentliche Versionsliste von GitHub ab."),
-          15, UI, DIM, 610);
-    label(174, 369,
-          T("Install updates manually from the releases page.",
-            "Installera uppdateringar manuellt från versionssidan.",
-            "Updates von der Release-Seite manuell installieren."),
-          15, UI, DIM, 610);
+    int over = area(FIRST + 1, 173, 294, 614, 46);
+    rect(173, 294, 614, 46, 4, over ? SELECTED : SUBTLE);
+    label(188, 317,
+          T("A  Check GitHub at startup", "A  Sök på GitHub vid start",
+            "A  Beim Start auf GitHub prüfen"),
+          15, CODE, INK, 485);
+    right(770, 317, cfg_check_updates ? T("On", "På", "An") : T("Off", "Av", "Aus"), 15, CODE,
+          cfg_check_updates ? ACCENT : SOFT);
+    label(174, 365,
+          T("Only the public release list is fetched. Install updates manually.",
+            "Bara den publika versionslistan hämtas. Du installerar själv.",
+            "Nur die öffentliche Versionsliste wird geladen. Installation manuell."),
+          14, UI, DIM, 610);
     int hot = area(FIRST, 173, 408, 614, 54);
     rect(173, 408, 614, 54, 4, hot ? SELECTED : SUBTLE);
     label(188, 435, T("C  Copy link", "C  Kopiera länk", "C  Link kopieren"), 14, CODE, ACCENT, 176);
     right(770, 435, RELEASE_PAGE, 13, MONO, INK);
-    buttons(status, request ? NULL : T("Check", "Sök", "Prüfen"), 0);
+    buttons(status, state == RELEASE_CHECKING ? NULL : T("Check now", "Sök nu", "Jetzt prüfen"), 0);
     SDL_keysym k;
-    int id = form_event(&k, !!request);
+    int id = form_event(&k, state == RELEASE_CHECKING);
     if (id == GO_BACK) break;
-    if (id == SAVE && !request) {
-      request = releases_start();
-      status = request ? T("Checking GitHub...", "Söker på GitHub...", "Prüfe GitHub...")
-                       : T("Check unavailable.", "Sökning ej tillgänglig.", "Abruf nicht verfügbar.");
+    if (id == SAVE && state != RELEASE_CHECKING) {
+      message = NULL;
+      releases_check();
+    } else if (id == FIRST + 1 || k.sym == SDLK_a) {
+      if (cfg_save_setting("checkupdates", cfg_check_updates ? "0" : "1")) {
+        cfg_check_updates = !cfg_check_updates;
+        message = NULL;
+      } else {
+        message = T("Could not save setting.", "Kunde inte spara inställningen.",
+                    "Einstellung nicht gespeichert.");
+      }
     } else if (id == FIRST || k.sym == SDLK_c) {
-      status = clipboard_copy_text(RELEASE_PAGE)
-                   ? T("Link copied.", "Länken kopierades.", "Link kopiert.")
-                   : T("Clipboard unavailable.", "Urklipp ej tillgängligt.",
-                       "Zwischenablage nicht verfügbar.");
+      message = clipboard_copy_text(RELEASE_PAGE)
+                    ? T("Link copied.", "Länken kopierades.", "Link kopiert.")
+                    : T("Clipboard unavailable.", "Urklipp ej tillgängligt.",
+                        "Zwischenablage nicht verfügbar.");
     }
   }
-  releases_free(request);
 }
 
 void signal_library(int restore) {

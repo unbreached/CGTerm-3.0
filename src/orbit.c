@@ -21,6 +21,7 @@
 #include "kernal.h"
 #include "orbit.h"
 #include "board_tabs.h"
+#include "releases.h"
 #include "replay.h"
 #include "signal_forms.h"
 #include <dirent.h>
@@ -430,6 +431,7 @@ enum {
   OPEN_RADIO,
   GALLERY_TOGGLE,
   PALETTE_TARGET,
+  OPEN_UPDATES,
   GROUP_TARGET = 75,
   FILTER_TAB = 90,
   FAVORITE_TARGET = 100,
@@ -1872,15 +1874,25 @@ static void hints(void) {
     TXT(30, 651, s, 16, UI, notice == saved_board ? ACCENT : notice ? RED : DIM);
     return;
   }
+  const Releases *latest = releases_latest();
+  int newer = latest->newer_stable || latest->newer_beta;
+  int over = target(584, 634, 202, 34, OPEN_UPDATES);
+  const char *updates = newer ? T("Update available", "Ny version finns", "Update verfügbar")
+                        : releases_state() == RELEASE_CHECKING
+                            ? T("Checking...", "Söker...", "Prüfe...")
+                            : T("Updates", "Uppdateringar", "Updates");
+  if (over || newer) rect(584, 635, 202, 32, 4, newer ? SELECTED : SUBTLE);
+  TXT(594, 651, "F11", 13, CODE, newer ? ACCENT : MINT);
+  label(632, 651, updates, 14, UI, newer || over ? ACCENT : DIM, 151);
   if (tab < SESSION) {
-    int hot = target(528, 634, 224, 34, PALETTE_TARGET);
+    int hot = target(385, 634, 186, 34, PALETTE_TARGET);
 #ifdef __APPLE__
     const char *hint = "Cmd+K";
 #else
     const char *hint = "Ctrl+K";
 #endif
-    TXT(536, 651, hint, 13, CODE, hot ? INK : MINT);
-    TXT(603, 651, T("Commands", "Kommandon", "Befehle"), 14, UI, hot ? ACCENT : DIM);
+    TXT(393, 651, hint, 13, CODE, hot ? INK : MINT);
+    TXT(460, 651, T("Commands", "Kommandon", "Befehle"), 14, UI, hot ? ACCENT : DIM);
   }
   /* Keep the actions relevant to this view, with the full Esc command
    * strip available on entry from the terminal. */
@@ -3152,9 +3164,11 @@ void orbit_show(void) {
       ev.type = SDL_KEYDOWN;
       ev.key.keysym.sym = SDLK_k;
       ev.key.keysym.mod = KMOD_CTRL;
-    } else if (dock_height) {
+    } else if (dock_height || releases_state() == RELEASE_CHECKING) {
+      int checking = releases_state() == RELEASE_CHECKING;
       tabs_idle();
-      if (timer_get_ticks() - last_frame >= 40) draw_dock(SDL_GetVideoSurface());
+      if (checking && releases_state() != RELEASE_CHECKING) draw();
+      if (dock_height && timer_get_ticks() - last_frame >= 40) draw_dock(SDL_GetVideoSurface());
       if (!SDL_PollEvent(&ev)) {
         SDL_Delay(8);
         continue;
@@ -3311,6 +3325,12 @@ void orbit_show(void) {
       }
     } else if (ev.type != SDL_VIDEOEXPOSE && ev.type != SDL_ACTIVEEVENT)
       continue;
+    if (!testing && (id == OPEN_UPDATES || sym.sym == SDLK_F11)) {
+      signal_releases();
+      hovering = last_row = -1;
+      draw();
+      continue;
+    }
     if (!testing && (id == PALETTE_TARGET || palette_key(sym))) {
       int picked = choose_command();
       commands = 0;

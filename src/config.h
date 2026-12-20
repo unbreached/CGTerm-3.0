@@ -40,7 +40,7 @@ extern int cfg_splashfont;
 extern int cfg_menufont;
 extern int cfg_mono_ui;
 extern char cfg_board_tab[16];
-extern int cfg_gallery, cfg_theme, cfg_recovery;
+extern int cfg_gallery, cfg_theme, cfg_recovery, cfg_check_updates;
 #define SIGNAL_THEME_COUNT 5
 extern char cfg_bookmarkfile[256];
 extern int cfg_termmode;

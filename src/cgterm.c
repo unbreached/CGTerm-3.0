@@ -29,6 +29,7 @@
 #include "clipboard.h"
 #include "orbit.h"
 #include "board_tabs.h"
+#include "releases.h"
 
 
 #include "version.h"
@@ -484,6 +485,7 @@ int main(int argc, char *argv[]) {
 
   if (cfg_signal_profile && !cfg_migrate_logins())
     menu_draw_message_timed("Legacy login disabled. Check plaintext notes (Auto-login).", 5000);
+  if (orbit_enabled) releases_startup();
   if (orbit_enabled && !cfg_host) orbit_show();
 
   for (;;) {
@@ -497,6 +499,7 @@ int main(int argc, char *argv[]) {
 	lastvbl += 20;
       }
       if (orbit_enabled) {
+        releases_tick();
         tabs_poll();
         orbit_radio_tick();
         orbit_first_screen(-1, timer_get_ticks());
