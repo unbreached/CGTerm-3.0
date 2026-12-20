@@ -1905,14 +1905,16 @@ DiskImage *di_working_copy(const char *path) {
   return di;
 }
 
-int di_stage_entry(DiskImage *target, const unsigned char name[16], FileType type,
-                   unsigned char *data, int bytes) {
-  if (!target || target->filename || target->openfiles || !data || bytes < 0 ||
-      (type != T_PRG && type != T_SEQ && type != T_USR) ||
-      bytes > di_blocks(target->type) * 254 || find_file_entry_exact(target, name)) return 0;
+DiskImage *di_stage_entry(const DiskImage *target, const unsigned char name[16], FileType type,
+                          unsigned char *data, int bytes) {
+  if (!target) return NULL;
+  DiskImage next = *target;
+  if (target->filename || target->openfiles || !data || bytes < 0 ||
+      (type != T_PRG && type != T_SEQ && type != T_USR) || bytes > di_blocks(target->type) * 254 ||
+      find_file_entry_exact(&next, name))
+    return 0;
   /* Stage each addition on its own copy. A short write or a broken sector
    * chain cannot damage previously staged entries. */
-  DiskImage next = *target;
   next.image = malloc(next.size);
   if (!next.image) return 0;
   memcpy(next.image, target->image, next.size);
@@ -1932,25 +1934,16 @@ int di_stage_entry(DiskImage *target, const unsigned char name[16], FileType typ
     return 0;
   }
   next.modified = 0;
-  free(target->image);
-  *target = next;
-  return 1;
+  DiskImage *staged = malloc(sizeof *staged);
+  if (!staged) {
+    free(next.image);
+    return NULL;
+  }
+  *staged = next;
+  return staged;
 }
 
 int di_export_new(const DiskImage *di, const char *path) {
   if (!di || di->filename || !path || !*path) return 0;
-  char temp[1200];
-  FILE *fp = open_replacement_mode(path, temp, sizeof temp, 1);
-  if (!fp) return 0;
-  int ok = fwrite(di->image, 1, di->size, fp) == (size_t)di->size;
-  if (fclose(fp)) ok = 0;
-  /* Publish with no replacement, even if a second instance wins the race. */
-#ifdef WINDOWS
-  if (ok && MoveFileExA(temp, path, MOVEFILE_WRITE_THROUGH)) return 1;
-  ok = 0;
-#else
-  if (ok) ok = !link(temp, path);
-#endif
-  remove(temp);
-  return ok;
+  return write_new_file(path, di->image, di->size);
 }

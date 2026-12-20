@@ -222,9 +222,11 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
                   const char *confirm) {
   enum { VISIBLE = 7 };
   char query[96] = "", number[40];
-  int selected = 0, first = 0, matches[256];
+  int selected = 0, first = 0, result = -1;
   size_t cursor = 0;
-  if (count < 0 || count > 256) return -1;
+  if (count < 0 || count > 1000000) return -1;
+  int *matches = calloc(count ? count : 1, sizeof *matches);
+  if (!matches) return -1;
   while (start_dialog(title, 1)) {
     int n = 0;
     for (int i = 0; i < count; ++i)
@@ -249,8 +251,14 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
     SDL_keysym k;
     int id = read_event(&k);
     if (id == GO_BACK) break;
-    if (id >= FIRST && first + id - FIRST < n) return matches[first + id - FIRST];
-    if (id == SAVE && n) return matches[selected];
+    if (id >= FIRST && first + id - FIRST < n) {
+      result = matches[first + id - FIRST];
+      break;
+    }
+    if (id == SAVE && n) {
+      result = matches[selected];
+      break;
+    }
     if (k.sym == SDLK_DOWN)
       ++selected;
     else if (k.sym == SDLK_UP)
@@ -262,7 +270,8 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
     else if (k.sym != SDLK_UNKNOWN && type_text(k, query, sizeof query, &cursor))
       first = selected = 0;
   }
-  return -1;
+  free(matches);
+  return result;
 }
 
 static const char *invalid(void) {
@@ -1716,11 +1725,27 @@ static void disk_studio(void) {
   snprintf(folder, sizeof folder, "%.*s", prefix, fsel->path);
   Dir *list = dir_read_browser(folder);
   if (!list) return;
-  const char *names[256];
+  int capacity = list->numentries;
+  const char **names = capacity > 0 && capacity <= 1000000 ? calloc(capacity, sizeof *names) : NULL;
   int count = 0;
-  for (DirEntry *e = list->firstentry; e && count < 256; e = e->next)
-    if (!e->pseudo && e->name && strcmp(e->name, leaf) && path_is_disk_image(e->name))
+  /* The browser also marks mountable images as T_DIR. Check the actual
+   * file type on selection before reading a destination. */
+  for (DirEntry *e = list->firstentry; names && e && count < capacity; e = e->next) {
+    if (e->pseudo || !e->name || !strcmp(e->name, leaf)) continue;
+    const char *suffix = strrchr(e->name, '.');
+    if (suffix && (!SDL_strcasecmp(suffix, ".d64") || !SDL_strcasecmp(suffix, ".d71") ||
+                   !SDL_strcasecmp(suffix, ".d81")))
       names[count++] = e->name;
+  }
+  if (!count) {
+    free(names);
+    dir_free(list);
+    menu_draw_message_timed(T("Add a second D64, D71 or D81 in this folder.",
+                              "Lägg en till D64, D71 eller D81 i samma mapp.",
+                              "Eine zweite D64, D71 oder D81 im Ordner ablegen."),
+                            1500);
+    goto finish;
+  }
   int choice = signal_choose("Disk Studio",
                              T("Choose a second disk in this folder. Both originals stay unchanged.",
                                "Välj en annan disk i mappen. Båda originalen sparas.",
@@ -1730,6 +1755,7 @@ static void disk_studio(void) {
     int length = snprintf(target, sizeof target, "%s%s", folder, names[choice]);
     if (length <= 0 || length >= (int)sizeof target) choice = -1;
   }
+  free(names);
   dir_free(list);
   if (choice < 0) goto finish;
   struct stat st;
@@ -1748,6 +1774,9 @@ static void disk_studio(void) {
     if (selected_media(fsel) == e) selected = n;
     entries[n++] = e;
   }
+  enum { UNDO_DEPTH = 8, UNDO_LAST = 85 };
+  DiskImage *undo[UNDO_DEPTH];
+  int depth = 0;
   Dir *preview = dir_read_image(disk);
   const char *status = NULL;
   while (preview && start_dialog("Disk Studio", 1)) {
@@ -1768,10 +1797,21 @@ static void disk_studio(void) {
                        "Dra åt höger eller tryck mellanslag. Enter sparar en ny disk.",
                        "Nach rechts ziehen oder Leertaste. Enter speichert die Kopie."),
             additions ? T("Save copy", "Spara kopia", "Kopie speichern") : NULL, 0);
+    if (depth)
+      button(UNDO_LAST, 313, 246, T("Backspace   Undo", "Backsteg   Ångra", "Rücktaste   Zurück"),
+             SUBTLE);
     SDL_keysym k;
     int id = read_event(&k);
     if (id == GO_BACK) break;
-    if (id == SAVE && additions) {
+    if (depth && (id == UNDO_LAST || k.sym == SDLK_BACKSPACE ||
+                  (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
+      di_free_image(disk);
+      disk = undo[--depth];
+      --additions;
+      dir_free(preview);
+      preview = dir_read_image(disk);
+      status = NULL;
+    } else if (id == SAVE && additions) {
       if (di_export_new(disk, output)) break;
       status = T("Cannot save. Check the output name and permissions.",
                  "Kan inte spara. Kontrollera namn och behörighet.",
@@ -1779,9 +1819,16 @@ static void disk_studio(void) {
     } else if (n && (id == STUDIO_DROP || k.sym == SDLK_SPACE)) {
       unsigned char *data = NULL;
       int bytes = read_selected_entry(entries[selected], &data);
-      int ok = di_stage_entry(disk, entries[selected]->rawname, entries[selected]->type, data, bytes);
+      DiskImage *next =
+          di_stage_entry(disk, entries[selected]->rawname, entries[selected]->type, data, bytes);
       free(data);
-      if (ok) {
+      if (next) {
+        if (depth == UNDO_DEPTH) {
+          di_free_image(undo[0]);
+          memmove(undo, undo + 1, (--depth) * sizeof *undo);
+        }
+        undo[depth++] = disk;
+        disk = next;
         ++additions;
         dir_free(preview);
         preview = dir_read_image(disk);
@@ -1805,6 +1852,8 @@ static void disk_studio(void) {
   }
   studio_drag = 0;
   if (preview) dir_free(preview);
+  while (depth)
+    di_free_image(undo[--depth]);
   di_free_image(disk);
 finish:
   fs_draw(fsel);

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include <string.h>
 #include "config.h"
+#include "replace.h"
 #include "thumbnail.h"
 #include "library.h"
 
@@ -93,7 +94,7 @@ int library_save(const char *path) {
   uint32_t hash = checksum(data, used);
   for (int shift = 24; shift >= 0; shift -= 8)
     data[used++] = (unsigned char)(hash >> shift);
-  ok = cfg_new_file(path, data, used);
+  ok = write_new_file(path, data, used);
 done:
   secret_clear(data, used);
   free(data);

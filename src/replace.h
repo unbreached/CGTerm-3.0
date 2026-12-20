@@ -14,7 +14,7 @@
 #include <stdio.h>
 #if defined(WINDOWS) || defined(__WIN32__)
 #include <windows.h>
-static int file_replace(const char *tmpname, const char *name) {
+static inline int file_replace(const char *tmpname, const char *name) {
   int i;
   for (i = 0; i < 10; i++) {
     if (MoveFileExA(tmpname, name, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -25,7 +25,7 @@ static int file_replace(const char *tmpname, const char *name) {
   return -1;
 }
 #else
-static int file_replace(const char *tmpname, const char *name) {
+static inline int file_replace(const char *tmpname, const char *name) {
   return rename(tmpname, name) == 0 ? 0 : -1;
 }
 #endif
@@ -65,6 +65,24 @@ static FILE *open_replacement_mode(const char *path, char *temp, size_t size, in
 #endif
   if (!out) remove(temp);
   return out;
+}
+
+/* Publish a completed backup or disk without replacing a file, even
+ * if another process creates the destination between the write and commit. */
+static inline int write_new_file(const char *path, const void *bytes, size_t size) {
+  char temp[1200];
+  FILE *fp = open_replacement_mode(path, temp, sizeof temp, 1);
+  if (!fp) return 0;
+  int ok = fwrite(bytes, 1, size, fp) == size;
+  if (fclose(fp)) ok = 0;
+#if defined(WINDOWS) || defined(__WIN32__)
+  if (ok && MoveFileExA(temp, path, MOVEFILE_WRITE_THROUGH)) return 1;
+  ok = 0;
+#else
+  if (ok) ok = !link(temp, path);
+#endif
+  remove(temp);
+  return ok;
 }
 
 static inline FILE *open_replacement(const char *path, char *temp, size_t size) {

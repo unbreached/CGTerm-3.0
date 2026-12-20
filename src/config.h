@@ -68,7 +68,6 @@ signed int cfg_readconfig(char *configfile);
 void cfg_sethost(char *h);
 int cfg_parse_port(const char *text);
 int cfg_find_bookmark(const char *host, int port);
-int cfg_new_file(const char *path, const void *bytes, size_t size);
 int cfg_replace_binary(const char *path, const char *header, const void *bytes, size_t size);
 #ifdef WINDOWS
 FILE *cfg_windows_file(const char *path, int append);

@@ -143,6 +143,10 @@ static void member_checks(int argc, char **argv) {
   assert(signal_menu_event(&ev) && access(exported, F_OK));
   key(SDLK_RETURN, 13);
   key(SDLK_SPACE, 32);
+  key(SDLK_DOWN, 0);
+  key(SDLK_SPACE, 32);
+  key(SDLK_BACKSPACE, 0);
+  key(SDLK_UP, 0);
   key(SDLK_SPACE, 32); /* duplicate must not destroy the first addition */
   key(SDLK_RETURN, 13);
   assert(signal_menu_event(&ev) && fsel->current == 3);
@@ -150,6 +154,9 @@ static void member_checks(int argc, char **argv) {
   di = di_load_image(second);
   assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62 && !di_free_image(di));
   di = di_load_image(exported);
+  di_rawname_from_name(raw, "TUNE.SID");
+  assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62);
+  di_rawname_from_name(raw, "RUN ME");
   assert(di && !di_entry_info(di, raw, NULL, NULL, NULL, NULL));
   ImageFile *verify = di_open_exact(di, raw);
   unsigned char buffer[32];
@@ -158,7 +165,7 @@ static void member_checks(int argc, char **argv) {
   assert(!di_close(verify) && !di_free_image(di));
   di = di_working_copy(second);
   assert(di && !di_export_new(di, exported) && !di_free_image(di));
-  puts("Disk Studio: cancel, copy D64 to D81, duplicate and output collision passed");
+  puts("Disk Studio: cancel, copy D64 to D81, undo, duplicate and output collision passed");
   char player[512], tune[512];
   snprintf(player, sizeof player, "%s/vsid", folder);
   assert(!link(script, player));
@@ -893,6 +900,15 @@ int main(int argc, char **argv) {
   }
   key(SDLK_ESCAPE, 0);
   signal_releases();
+  {
+    const char *names[300];
+    for (int i = 0; i < 299; ++i)
+      names[i] = "Disk";
+    names[299] = "Zebra";
+    key(SDLK_z, 'z');
+    key(SDLK_RETURN, 13);
+    assert(signal_choose("Disk Studio", "", names, 300, "Open") == 299);
+  }
   {
     filter();
     switch_tab(DIRECTORY);
