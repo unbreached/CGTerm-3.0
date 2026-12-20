@@ -21,6 +21,7 @@ void signal_notes(const char *name, const char *host, int port);
 int signal_post_speed(const char *file);
 int signal_script(const char *host, int port, int state);
 int signal_disk_prompt(const char *question, const char *info);
+int signal_replay(int can_record);
 void signal_help(void);
 int signal_choose(const char *title, const char *hint, const char *const *items, int count,
                   const char *confirm);

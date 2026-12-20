@@ -21,6 +21,7 @@
 #include "kernal.h"
 #include "orbit.h"
 #include "board_tabs.h"
+#include "replay.h"
 #include "signal_forms.h"
 #include <dirent.h>
 #include "session.h"
@@ -94,6 +95,7 @@ enum {
   ABORT_PLAY,
   TRANSFER_HISTORY,
   LAST_TABS,
+  SCREEN_REPLAY,
   BBS_RADIO,
   WAR_DIALER,
   START_ART,
@@ -114,7 +116,7 @@ enum { NEW_IMAGE, BROWSE_DISKS, UNMOUNT, LOAD_SEQ, POST_SEQ, SAVE_SEQ, CHECK_LIN
 static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_u, SDLK_l, SDLK_p, SDLK_s, SDLK_c};
 static const SDLKey tool_keys[TOOLCOUNT] = {
     SDLK_d, SDLK_t, SDLK_r, SDLK_UNKNOWN, SDLK_x,       SDLK_i,        SDLK_k,       SDLK_m, SDLK_c,
-    SDLK_v, SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_b, SDLK_w,       SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
+    SDLK_v, SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_b, SDLK_w,       SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
 static const int top_tabs[] = {DIRECTORY, SESSION, FILES, SETTINGS};
 enum { TOP_TABS = sizeof top_tabs / sizeof top_tabs[0] };
 enum { ALL_BOARDS, FAVORITES, FIRST_PLATFORM, CALLS = 6, FILTER_COUNT };
@@ -130,6 +132,7 @@ static int offer_state, ink_count;
 static unsigned first_ink, last_ink;
 
 void orbit_connection_reset(void) {
+  replay_stop(SDL_GetTicks());
   offer_state = WAIT_ART;
   ink_count = 0;
   thumbnail_forget_cache();
@@ -194,6 +197,8 @@ static const char *capture_name(void) {
 }
 static const char *tool_name(int i) {
   switch (i) {
+  case SCREEN_REPLAY:
+    return T("Session replay", "Återuppspelning", "Wiedergabe");
   case TRANSFER_HISTORY:
     return T("Transfer history", "Överföringshistorik", "Transferverlauf");
   case LAST_TABS:
@@ -1977,6 +1982,14 @@ static int tab_offset(Uint32 elapsed, int distance) {
   return pixels < distance ? pixels : distance;
 }
 void orbit_radio_tick(void) {
+  if (replay_active()) {
+    Uint32 now = SDL_GetTicks();
+    if (!net_connected() || kbd_focus != FOCUS_TERM || login_active() || macro_play ||
+        clipboard_paste_pending() || !gfx_status_enabled())
+      replay_stop(now);
+    else replay_sample(now);
+    if (!replay_active()) gfx_status_refresh();
+  }
   static int visible;
   if (timer_get_ticks() - last_frame < 40) return;
   last_frame = timer_get_ticks();
@@ -2208,7 +2221,7 @@ static void tab_strip(int recording) {
   int target = strip_hover >= 0 && strip_hover < tabs_count() ? strip_hover : tabs_current();
   if (drag >= 0 || strip_hover >= STRIP_CLOSE) target = -1;
   int moving = -1;
-  int rec = recording || macro_rec || login_active();
+  int rec = recording || macro_rec || login_active() || replay_active();
   rect(0, 42, 960, 30, 0, 0x100e25);
   rect(0, 71, 960, 1, 0, EDGE);
   for (int i = 0; i < tabs_count(); ++i) {
@@ -2690,6 +2703,7 @@ static int workspace_event(SDL_Event *event) {
 }
 void orbit_init(void) {
   tabs_recovery_init();
+  atexit(replay_clear);
   category = default_category();
   tab = category == CALLS ? HISTORY : DIRECTORY;
   board_first = board_selected = first = selected = 0;
@@ -3065,6 +3079,8 @@ static Board restore_board(void) {
 }
 
 void orbit_show(void) {
+  replay_stop(SDL_GetTicks());
+  int record_clip = 0;
   SDL_Event ev;
   SDLKey command = SDLK_UNKNOWN;
   int done = 0, launch = 0, capture = 0, last_row = -1;
@@ -3479,7 +3495,11 @@ void orbit_show(void) {
         command = file_keys[selected];
         done = 1;
       } else if (tab == SESSION) {
-        if (selected == LAST_TABS) {
+        if (selected == SCREEN_REPLAY) {
+          record_clip = signal_replay(net_connected() && !login_active() && !macro_play &&
+                                      !session_capture_active() && gfx_status_enabled());
+          if (record_clip) done = 1;
+        } else if (selected == LAST_TABS) {
           destination = restore_board();
           launch = done = destination.host != NULL;
         } else if (selected == TRANSFER_HISTORY) {
@@ -3572,7 +3592,10 @@ void orbit_show(void) {
   menu_hide();
   kbd_focus = FOCUS_TERM;
   gfx_vbl();
-  if (folder >= 0)
+  if (record_clip) {
+    replay_start(SDL_GetTicks());
+    gfx_status_refresh();
+  } else if (folder >= 0)
     signal_folder(folder);
   else if (disk_format >= 0)
     ui_new_disk(disk_format);

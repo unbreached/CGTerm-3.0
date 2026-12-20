@@ -13,6 +13,7 @@
 #include <SDL.h>
 #include "signal_forms.h"
 #include "board_tabs.h"
+#include "replay.h"
 #include "config.h"
 #include "signal_draw.h"
 #include "signal_scene.h"
@@ -260,6 +261,69 @@ int signal_choose(const char *title, const char *hint, const char *const *items,
 static const char *invalid(void) {
   return T("Check the value and length.", "Kontrollera värde och längd.", "Wert und Länge prüfen.");
 }
+static void play_clip(void) {
+  Uint32 at = 0, last = SDL_GetTicks(), duration = replay_length();
+  int paused = 0;
+  while (duration && start_dialog(T("Session replay","Återuppspelning","Wiedergabe"),1)) {
+    Uint32 now = SDL_GetTicks();
+    if (!paused) at = now-last >= duration-at ? duration : at+now-last;
+    if (at == duration) paused = 1;
+    last = now;
+    const Thumbnail *image = replay_frame(at);
+    if (!image) break;
+    draw_thumbnail(160,94,640,402,image);
+    char clock[64];
+    snprintf(clock,sizeof clock,"%u:%02u / %u:%02u",at/60000,at/1000%60,duration/60000,duration/1000%60);
+    rect(160,505,640,4,0,EDGE);
+    if (at) rect(160,505,640*at/duration,4,0,ACCENT);
+    label(326,602,clock,15,MONO,INK,236);
+    buttons(T("Space  Play / Pause       Left / Right  Seek 5 s",
+              "Mellanslag  Spela / Pausa      Pilar  Hoppa 5 s",
+              "Leertaste  Start / Pause      Pfeile  5 s springen"),
+            paused ? T("Play","Spela","Start") : T("Pause","Pausa","Pause"),0);
+    SDL_keysym key;
+    int id = form_event(&key,!paused);
+    if (id == GO_BACK) break;
+    if (id == SAVE || key.sym == SDLK_SPACE) {
+      if (at == duration) at = 0;
+      paused = !paused;
+    } else if (key.sym == SDLK_LEFT) at = at > 5000 ? at-5000 : 0;
+    else if (key.sym == SDLK_RIGHT) at = at+5000 < duration ? at+5000 : duration;
+    if (paused || id == SAVE || key.sym != SDLK_UNKNOWN) last = SDL_GetTicks();
+  }
+}
+
+int signal_replay(int can_record) {
+  const char *names[3];
+  int action[3], n = 0;
+  if (replay_length()) {
+    names[n] = T("Play last recording","Spela senaste inspelning","Letzte Aufnahme abspielen");
+    action[n++] = 0;
+    names[n] = T("Clear recording","Radera inspelning","Aufnahme löschen");
+    action[n++] = 1;
+  }
+  if (can_record) {
+    names[n] = T("Record terminal screen   /   replaces last recording",
+                 "Spela in terminalen   /   ersätter senaste inspelning",
+                 "Bildschirm aufnehmen   /   ersetzt letzte Aufnahme");
+    action[n++] = 2;
+  }
+  int id = signal_choose(T("Session replay","Återuppspelning","Wiedergabe"),
+      can_record ? T("RAM only. Stop with Esc. Never record private text.",
+                     "Bara i minnet. Esc stoppar. Undvik privat text.",
+                     "Nur im RAM. Esc stoppt. Keine privaten Daten aufnehmen.")
+                 : T("Connect and finish login to start recording.",
+                     "Anslut och logga in innan du spelar in.",
+                     "Zum Aufnehmen verbinden und anmelden."),
+      names,n,T("Select","Välj","Auswählen"));
+  if (id >= 0) {
+    if (action[id] == 0) play_clip();
+    if (action[id] == 1) replay_clear();
+    if (action[id] == 2) return 1;
+  }
+  return 0;
+}
+
 void signal_notes(const char *name, const char *host, int port) {
   char text[2048];
   snprintf(text, sizeof text, "%s", cfg_get_bookmark_note(host, port));

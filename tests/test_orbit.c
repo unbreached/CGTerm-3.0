@@ -1601,6 +1601,31 @@ int main(int argc, char **argv) {
     assert(!music_is_playing());
     puts("Signal: local tracker playback and missing media handling passed");
   }
+  {
+    static Thumbnail image;
+    Uint32 start = 0xffffff80u;
+    replay_start(start);
+    replay_record(&image, start);
+    image.rgb[197][318][2] = 77;
+    replay_record(&image, start + 120);
+    replay_record(&image, start + 215);
+    image.rgb[3][51][0] = 201;
+    replay_record(&image, start + 240);
+    replay_stop(start + 350);
+    assert(replay_length()==350 && !replay_active());
+    assert(!replay_frame(119)->rgb[197][318][2]);
+    assert(replay_frame(120)->rgb[197][318][2]==77 && !replay_frame(239)->rgb[3][51][0]);
+    assert(!memcmp(replay_frame(350),&image,sizeof image));
+    assert(!replay_frame(32)->rgb[197][318][2]);
+    replay_clear();
+    assert(!replay_frame(0) && !replay_length());
+    replay_start(0);
+    replay_record(&image,1);
+    replay_record(&image,181000);
+    assert(!replay_active() && replay_length()==180000);
+    replay_clear();
+    puts("Signal: replay timing, rollover, reverse seek, time limit and clear passed");
+  }
   assert(vice_format("demo file.d64") && vice_format("INTRO.PRG") && vice_format("Disk.d81"));
   assert(!vice_format("../disk.d64") && !vice_format("disk.d64.exe") && !vice_format("disk:run.d64"));
   kbd_focus = FOCUS_TERM;
