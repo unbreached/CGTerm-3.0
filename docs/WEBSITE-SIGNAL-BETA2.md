@@ -1,0 +1,41 @@
+# cgterm.se · Signal 3.1.0-beta.2
+
+Editorial handoff for a future pre-release. Keep beta.1 as the public beta download until a new GitHub pre-release has been verified. Keep the stable download separate. Replace the screenshots on the Signal page only after the new version is available.
+
+## News copy
+
+### A wall of BBS welcome screens
+
+Remember a board by its opening screen? Switch to the new gallery and flip through six boards at a time. Save the artwork you see on a call and it will appear the next time you open the directory. Until you save a screenshot, Signal fills the space with a pixel landscape.
+
+Press **Cmd+K** on Mac or **Ctrl+K** on Windows and Linux to find a command. Type a few letters to jump to a transfer, a display setting or a disk tool.
+
+### Build a disk for the next demo night
+
+Open a D64, D71 or D81 and press **F6**. Pick a second image from the same folder and drag programs or text files onto it. Disk Studio shows the remaining blocks as you go. Undo the last eight additions and save a new copy. Both originals stay intact.
+
+Press **F5** on a local MOD, XM, S3M or IT file for a soundtrack while you browse. SID files open in VSID when it is installed beside VICE. The four radio stations are still available, with the station operator shown in the player.
+
+### Pick up where you left off
+
+Turn on tab recovery to choose which bookmarked boards to call again. Review the most recent transfers or replay a short clip of your terminal screen. Replay is optional, stays in memory and stops at three minutes or 16 MiB. Check the screen for private information before recording.
+
+Use the new library backup to take your bookmarks, favorites, thumbnails and display settings to another computer. Keep this unencrypted file private. Passwords, scripts, notes, macros and history stay out of the backup.
+
+## Screenshots and alt text
+
+| Image | Alt text |
+| --- | --- |
+| [Gallery](signal-gallery.png) | Six boards with illustrated placeholders, platform icons and favorite floppies. |
+| [Command search](signal-commands.png) | Search field and keyboard-selectable list of directory and connection commands. |
+| [Disk Studio](signal-studio.png) | RUN ME copied from a D64 to a new D81 with the free block count visible. |
+| [Amber theme](signal-amber.png) | Swedish directory in the Amber CRT desktop theme. |
+| [Shortcut help](signal-shortcuts-beta2.png) | Keyboard guide for search, local playback, disk copying and backups. |
+
+## Publication checklist
+
+- Mark Signal as a **pre-release** and use the exact tag URL from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases). Keep stable CGTerm listed separately.
+- Link the correct architecture and display the checksums, minimum OS and signing status of the files actually uploaded. Keep experimental Linux builds out of the main download button.
+- Mention that plain TCP exposes data in transit. Direct TLS needs a compatible board. Remind readers to redact screenshots and use private channels for sensitive reports.
+- Link the [Signal guide](SIGNAL.md), [classic shortcut comparison](PARITY.md) and [test notes](BETA-TESTING.md). Check each link from a signed-out browser.
+- Suggested website commit title is `Introduce the Signal beta.2 gallery, Disk Studio and session controls`.

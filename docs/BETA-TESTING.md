@@ -1,0 +1,50 @@
+# Signal 3.1.0-beta.2 test guide
+
+Local preview built 20 December 2026 on the `develop/signal-next` branch. The public beta.1 release and the stable 3.0.9 packages are separate.
+
+## A ten-minute tour
+
+1. Start **CGTerm Signal**. Press **Cmd+G** on Mac or **Ctrl+G** elsewhere. Search for a board. Try Shift+Right and the arrow keys, then switch to the list again. Check that the selected board is still visible.
+2. Open **Cmd+K** or **Ctrl+K**. Search for “theme” in English or “tema” in Swedish. Try Workbench and Amber CRT. Restore Signal with the arrow keys.
+3. Go to **Settings → Devices & sessions → Back up library**. Pick a new filename in an existing folder. In **Restore library**, choose Review. Existing addresses should show zero new entries for a fresh backup. Esc cancels before merging.
+4. Open a test D64 and press **F6** with a second image in the same folder. Add a PRG and a SEQ with Space. Undo once. Save and open the new copy. Confirm that only the first file was added.
+5. Press **F5** on a local tracker module, then try a station from Radio. Check the source, volume, stop and mute controls. Listen for interruptions while changing views.
+6. Call a board you trust. Choose **New tab** when opening a second one. Check each tab’s terminal mode and scrollback. Close a tab with × and first cancel, then confirm. Make sure the other connection remains usable.
+7. With no private text on screen, try **Tools → Sessions & macros → Session replay**. Record a public menu, press Esc and play it back. Seek with the arrows and clear the clip.
+8. Enable **Remember open tabs** in Settings if you want to test recovery. Quit with a bookmarked tab open. On the next launch, review **Resume saved tabs**. Reconnect manually and disable the preference to remove the snapshot.
+
+The normal macOS and Linux app uses the current Signal profile at `~/.cgterm-signal`. Windows uses `%APPDATA%\CGTerm Signal`. A separate source checkout does not isolate a profile. Avoid running two versions against the same profile at once. The Flatpak profile is separate. A library backup is unencrypted and deliberately excludes notes, credentials and macros. Preserve the profile separately before a migration.
+
+## Checks performed locally
+
+| Area | Evidence and limits |
+| --- | --- |
+| macOS | Apple silicon. Classic, Signal, TLS and stress tests passed. The ZIP was extracted outside the source tree. App signature and original icon checked. It rendered a 960 × 672 preview with a fresh profile. DMG passed image verification. This local build requires macOS 26.0 or newer because of its bundled libraries. Ad hoc signature only. |
+| Windows | Cross-compiled 32-bit portable ZIP and per-user NSIS installer. Verified all 69 packaged files after extraction. Unsigned. A new Windows-hosted CI test covers silent setup, launching, reinstalling and uninstalling. A native run is pending. |
+| Debian 12 | ARM64 installation, launch and uninstall passed. The profile remained. ASan and UBSan suites ran on ARM64. The x86-64 package was extracted and its binary launched with QEMU. The rendered previews matched. |
+| AppImage | Experimental. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
+| Flatpak | Experimental beta branch using Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
+| Radio and updates | Four streams decoded. Starting radio with two loopback connections and startup sound disabled produced audio samples on a dummy device. A manual GitHub check recognized beta and stable tags. No speaker or headphone listening test. |
+| Terminal and files | Tests include 15 profiles, 20,000 scrollback rows, 100 desktop view cycles, background Telnet, thumbnails, disk copy and undo, damaged backups, session replay and transfer history. Hardware checks use fixtures. Real C64 Ultimate, physical keyboards and a full human BBS session still need testing. |
+
+The final two-minute test passed 480 tab checks and verified 61,440 incoming bytes. The separate 24-hour loopback run started on the transport revision `5a70eba`. It checks four tabs with distinct payloads and replies, without real boards, radio or file transfers. Its result is pending. Running time and a clean short test do not establish that the full duration passed.
+
+## Reproduce the checks
+
+```sh
+CGTERM_STRESS=1 make test test-signal test-tls
+make test-soak
+CGTERM_SOAK_SECONDS=86400 make test-soak
+```
+
+The two soak commands run the same check for two minutes and one day respectively. Default regression tests use temporary profiles. Use `make test-radio-live` to contact the four stations, or `CGTERM_LIVE_RADIO=1 CGTERM_TEST_RELEASE_FEED=1 make test-orbit` to exercise live radio during two local sessions and read the GitHub release feed.
+
+### Packaging
+
+- macOS uses `bash scripts/package-macos.sh --signal` and `bash tests/macos-bundle.sh`. With a Developer ID installed, set `CGTERM_SIGN_IDENTITY` to its signing identity. Setting `CGTERM_NOTARY_PROFILE` to a configured Keychain profile additionally submits the app and DMG to Apple and staples tickets. These optional paths have not been tested with production credentials.
+- Windows uses `bash scripts/cross-compile-win.sh`, then `python3 scripts/package-signal-windows.py`. Optional signing on a Windows build machine requires the Windows SDK signtool, an installed certificate, its thumbprint in `CGTERM_WINDOWS_CERT_SHA1` and an HTTPS timestamp service in `CGTERM_TIMESTAMP_URL`. This signs the Signal executable and installer. Verify the signed package on Windows before distribution.
+- Debian uses `bash scripts/package-signal-linux.sh`. Build the extras from that exact .deb on Debian 12 with the target libraries installed. Install patchelf and desktop-file-utils. For AppImage add squashfs-tools and curl. For Flatpak add flatpak and librsvg2-common and install the matching Freedesktop Platform 25.08 user runtime.
+- Run `bash scripts/package-linux-extras.sh appimage` or `bash scripts/package-linux-extras.sh flatpak`. Set `ARCH` to amd64 or arm64 for a cross-package. The AppImage script checks the pinned [Type 2 runtime](https://github.com/AppImage/type2-runtime) and license before assembly. The Flatpak export needs a host that allows normal sandboxed icon validation. The app requests X11, shared memory, audio, network access, the Secret Service, Downloads and a persistent profile. See [Flatpak manifest guidance](https://docs.flatpak.org/en/latest/manifests.html).
+- For a local Flatpak test, install the matching runtime, then run `flatpak install --user ./CGTerm-Signal-aarch64.flatpak` or choose the x86_64 file. Start with `flatpak run se.cgterm.Signal`.
+
+Use the [issue form](../.github/ISSUE_TEMPLATE/signal-beta.yml) for public feedback after publication. Remove account data from screenshots. Keep session logs, screen recordings and backup files private.

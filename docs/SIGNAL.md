@@ -1,12 +1,38 @@
-# CGTerm Signal 3.1.0-beta.1
+# CGTerm Signal 3.1.0-beta.2
+
+This guide covers the local preview. The [public beta.1](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) predates the gallery, command search and Disk Studio. See the [package and verification notes](BETA-TESTING.md) for what has been tested.
 
 Signal is a desktop BBS client for Commodore, Amiga, Atari and PC boards. Search and setup happen in a separate desktop view with readable text, persistent keyboard hints, and a detail panel that shows exactly where you are about to connect. Until you save a thumbnail, the card shows a pixel-art desk with a CRT, modem and computer matched to the board’s platform. Signal never calls a board to fetch artwork. The board directory is a set of bookmarks, with no promise that a board is online.
 
 ![Signal on first launch](signal.png)
 
+## New in the local preview
+
+![Board gallery with the offline sample directory](signal-gallery.png)
+
+**Cmd+K** on Mac or **Ctrl+K** on Windows and Linux opens command search from the desktop or Signal terminal. Type part of a translated command, select with the arrow keys and press Enter. Picking a setting highlights it so you can review it before changing it. The terminal shortcut takes precedence over sending Ctrl+K to a board.
+
+**Cmd+G** or **Ctrl+G** in Boards switches between list and gallery. Click the view icon beside Search for the same action. Six cards show saved BBS screens or local pixel art. Use arrows to move, Shift+Left or Right to switch directory tabs and Page Up or Down to turn pages. Press Enter to connect. Esc clears the current search first, then switches the gallery to the list. The chosen view and directory tab are saved separately.
+
+**Settings → Display → Desktop theme** offers Signal, C64 Blue, Workbench, Amber CRT and Green Phosphor. Terminal character sets and board palettes remain independent.
+
+### Sessions and privacy
+
+Open **Tools → Sessions & macros** to find these actions.
+
+- **Transfer history** searches the last 32 transfer results during this run. A disk log is a separate preference. Transfers still run in the foreground.
+- **Resume saved tabs** is opt-in. Enable **Settings → Devices & sessions → Remember open tabs**. The local `last-tabs` file contains host and port for bookmarked tabs. On the next launch, choose a previous tab to reconnect without auto-login. Repeat for each desired tab. Quick dials without a matching bookmark are skipped. Disabling recovery removes the snapshot.
+- **Session replay** records the terminal picture in memory, at up to ten frames per second. Finish logging in, stop text logging and enable the status bar before recording. Esc or a change of active session ends recording. Recording stops after three minutes or 16 MiB of frame data, whichever comes first. The last clip stays available for playback until you clear it, start another recording or quit. Space pauses or resumes. Left and Right seek five seconds. Anyone viewing the replay can see messages and any credentials echoed by the board. The recorder saves no audio or separate keystroke stream.
+
+**Settings → Devices & sessions → Back up library** creates a new `.cgtb` in the downloads folder by default. Give each backup a different filename. The file includes board names, hosts, ports, display profiles, favorites, thumbnails, language, theme, interface font, list or gallery preference and CRT settings. It omits passwords, notes, login scripts, macros, paths and history. **Backups are unencrypted.** Pictures can contain private text.
+
+**Restore library** reads the file and shows a summary. Use Space to include appearance and language, then choose Merge. Existing host and port combinations keep their records. Only the first new record per exact host and port is added. Missing pictures can be restored. The directory limit is 512 bookmarks. A damaged file may be rejected by the checksum. Only open backups from sources you trust.
+
+**Tools → Help & app → Check for updates** shows the installed version. Check requests the public release feed from GitHub over HTTPS. The dialog distinguishes stable and beta tags in that feed. Press C to copy the fixed releases page link. Installation is manual. No check runs at startup.
+
 ## Try the beta
 
-Download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a seeded directory offline.
+For the public beta.1, download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a seeded directory offline.
 
 | Beta package | Installation and scope |
 | --- | --- |
@@ -34,11 +60,11 @@ The **Terminal** button shows the active call, even when you highlight a differe
 3. In the terminal, switch the toolbar to **C64 keys** for STOP, DEL, INST, HOME, CLR and function keys, or **ANSI keys** for F1 through F12 and ESC. The toolbar sits below the terminal grid. **Esc** on the physical keyboard reopens the desktop.
 4. Click **[+] Add board** beside Board directory or use **Ctrl+N** (**Cmd+N** on Mac). Enter the name, address and port. Select C64, Amiga, Atari or PC/DOS. Tab to the profile field, use Space for platform and Left or Right for the font. Enter saves. **F3** edits or saves a board from Recent. In Edit, **F6** opens notes.
 5. Click the floppy beside a board or press **Ctrl+D** (**Cmd+D** on Mac). The shutter slides on hover. A favorite has a mint shell and a striped paper label. An unmarked disk is an outline with an empty label recess. Left and Right move between All, Favorites, the four platforms and Recent. Editing retains the current view and search. Moving a board to another platform can remove it from the visible list.
-6. **Tools** has Connection, Macros, Scene & radio and Help & app. The six **Settings** categories cover language and input, terminal, display, audio and startup, transfers and folders, and devices. Use the category panel or Page Up and Page Down. **F7** opens Files. **?** in Boards or Tools opens Help. The logo opens About.
+6. **Tools** has Connection, Sessions & macros, Scene & radio and Help & app. The six **Settings** categories cover language and input, terminal, display, audio and startup, transfers and folders, and devices and sessions. Use the category panel or Page Up and Page Down. **F7** opens Files. **?** in Boards or Tools opens Help. The logo opens About.
 
 ### Reading the board card
 
-Each board takes one row. At 3× zoom the preview has 448 × 280 pixels, even with the radio open. Each screenshot fits the frame without cropping or stretching. Select a name to see the thumbnail, host, port, platform, transport and last call if available. The list omits the platform name in the C64, Amiga and PC/DOS filters. Atari ST and Atari 800 remain distinct. Search still matches addresses.
+In list view each board takes one row. At 3× zoom the preview has 448 × 280 pixels, even with the radio open. Each screenshot fits the frame without cropping or stretching. Select a name to see the thumbnail, host, port, platform, transport and last call if available. The list omits the platform name in the C64, Amiga and PC/DOS filters. Atari ST and Atari 800 remain distinct. Search still matches addresses.
 
 Click **Details** or use **Ctrl+I** (**Cmd+I** on Mac) to replace the last-call line with the terminal font, grid and BPS limit. **Esc** folds the details away first. Notes, auto-login, Edit and Connect remain available on saved boards. The three shortcuts at the bottom change with the connection. Press **?** for the full guide.
 
@@ -46,9 +72,9 @@ Click **Details** or use **Ctrl+I** (**Cmd+I** on Mac) to replace the last-call 
 
 ### Returning to Boards
 
-Click a directory tab or use Left and Right to select it. Signal remembers the last choice, including **All** and **Recent**, when you switch views, return from the terminal or restart. Esc clears a search and leaves the selected tab in place. If that tab becomes empty, choose another tab to see more boards. On the first run with no saved choice, the directory opens on Favorites if any exist, otherwise All.
+Click a directory tab or use Left and Right in list view to select it. Signal remembers the last choice, including **All** and **Recent**, when you switch views, return from the terminal or restart. Esc clears a search and leaves the selected tab in place. If that tab becomes empty, choose another tab to see more boards. On the first run with no saved choice, the directory opens on Favorites if any exist, otherwise All.
 
-Only the tab name is saved for the next launch. Search text and scroll position stay in memory while you use other desktop views. A live call can select its matching row if that board is visible in the current filter.
+Signal saves the tab name and the chosen layout for the next launch. Search text and scroll position stay in memory while you use other desktop views. A live call can select its matching row if that board is visible in the current filter.
 
 ![Amiga restored on launch with favorites present](signal-amiga.png)
 
@@ -166,6 +192,8 @@ The logo and platform icons use pixel art. Lists have a plain dark background, w
 
 | While the desktop is open | Action |
 | --- | --- |
+| Ctrl+K or Cmd+K | Command search |
+| Ctrl+G or Cmd+G | List or gallery in Boards |
 | Tab or Shift+Tab | Next or previous view |
 | Arrows, Home, End, Page Up, Page Down | Navigate the list |
 | F2 | Quick dial when offline, disconnect when connected |
@@ -218,6 +246,19 @@ Each host and port gets one 320 × 200 thumbnail, shared by its bookmark and his
 
 Signal only writes a thumbnail when you save it. A thumbnail can show private text from the screen, so check it before saving. Pictures are unencrypted PPM files inside the Signal profile. They stay on your machine and are separate from program updates.
 
+## Disk Studio
+
+![Copying a PRG from one disk into a new D81](signal-studio.png)
+
+1. Place two D64, D71 or D81 images in one directory. Open the source in **Files → Browse or mount disk**.
+2. Press **F6** inside the disk and choose the second disk as a template. Search filters by filename.
+3. Drag a closed PRG, SEQ or USR to the right pane, or select it and press Space. Check the preview and free block count. Duplicate names are rejected. Backspace or Ctrl+Z (Cmd+Z on Mac) reverses up to eight additions.
+4. **Enter** writes a new disk next to the template, such as `games-copy.d81`. An existing copy blocks the save. Esc discards the work. Neither original is modified. On Unix, use a filesystem with hard-link support for publishing copies and library backups.
+
+### Local music
+
+Select a local MOD, XM, S3M or IT file in the disk browser and press **F5**. The player dock shows the filename, volume and visualizer. Playback replaces streaming radio. A local SID opens in the separate VSID player installed beside the configured VICE executable. VSID runs outside the player dock. Files are limited to 16 MiB. VICE and VSID are external applications and are unavailable from the restricted Flatpak package by default.
+
 ## Disk images and SEQ files
 
 ![Signal Files tab](signal-files.png)
@@ -247,7 +288,7 @@ Press **F7 → B**. [Disk images appear first](signal-images.png) in local folde
 
 ### Local media and VICE
 
-**F8** asks before opening D64, D71, D81, G64, T64, TAP, PRG or P00 in [VICE](https://vice-emu.sourceforge.io/vice_2.html) with the emulator’s `-autostart` option. Set the full path to x64sc or x64 under **Settings → Devices → VICE emulator**. Clear it with Ctrl+U and save to try the standard paths. Only open trusted software.
+**F8** asks before opening D64, D71, D81, G64, T64, TAP, PRG or P00 in [VICE](https://vice-emu.sourceforge.io/vice_2.html) with the emulator’s `-autostart` option. Set the full path to x64sc or x64 under **Settings → Devices & sessions → VICE emulator**. Clear it with Ctrl+U and save to try the standard paths. Only open trusted software.
 
 **Try a program inside a disk.** Open a D64, highlight a closed PRG and choose **F8 VICE** or **F9 C64**. You can also use those keys on the image itself from the parent folder. Downloads never launch or transfer automatically.
 
@@ -259,7 +300,7 @@ Press **F7 → B**. [Disk images appear first](signal-images.png) in local folde
 
 ### Finding a device and sending files
 
-- **Files → Check C64 link** or **Settings → Devices → C64 Ultimate** checks the REST version. Compatible Ultimate firmware exposes the [HTTP API](https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html) from 3.11. The network password option arrived in 3.12. Enter the device’s private IPv4 address, with a port if needed. The password is masked and only the address is saved after a successful check. Use a trusted LAN. HTTP sends passwords and files in clear text. A stock C64 needs compatible hardware.
+- **Files → Check C64 link** or **Settings → Devices & sessions → C64 Ultimate** checks the REST version. Compatible Ultimate firmware exposes the [HTTP API](https://1541u-documentation.readthedocs.io/en/latest/api/api_calls.html) from 3.11. The network password option arrived in 3.12. Enter the device’s private IPv4 address, with a port if needed. The password is masked and only the address is saved after a successful check. Use a trusted LAN. HTTP sends passwords and files in clear text. A stock C64 needs compatible hardware.
 - **F5 Find C64s** in the Ultimate dialog sends one local [Ultimate Ident request](https://1541u-documentation.readthedocs.io/en/master/howto/discovery.html) and listens for two seconds. It sends neither a password nor a file. Choose among up to 32 replies by hostname, model and IPv4 address. Use the arrows and Enter or click a row. A selection fills in the address, clears any typed password and returns to the check. **Esc** cancels. Selecting a result does not authenticate it.
 - Allow local network access if your OS asks. Use the same LAN, check that Ultimate Ident Service is enabled under Network Settings and check firmware compatibility. If broadcasts cannot reach the device, enter its private IPv4 address directly. The last successfully checked address is remembered. The list is temporary.
 - **F9** in the browser opens the device check. After a successful check, review the target and file. Choose with Left or Right, then press **F9** again or click **Send to C64**. Esc backs out before sending. Cancellation after sending cannot undo a delivered request. If the device times out, check it before retrying.

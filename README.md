@@ -1,6 +1,10 @@
-# CGTerm Signal 3.1.0-beta.1
+# CGTerm Signal 3.1.0-beta.2 · local preview
 
-[Download the beta](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
+This development branch adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. The release download below is beta.1. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-the-local-preview).
+
+![CGTerm Signal board gallery](docs/signal-gallery.png)
+
+[Download beta.1](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
 
 Explore C64, Amiga, Atari and DOS bulletin boards in one desktop client. Save the welcome screen as a bookmark thumbnail, switch between four active sessions, browse disk images or listen to scene radio. Press **?** in Boards for shortcuts. Click the logo to read CGTERM.NFO.
 

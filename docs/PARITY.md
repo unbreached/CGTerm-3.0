@@ -96,6 +96,21 @@ The terminal accepts all 12 original flags, followed by optional `host [port]`.
 
 The inventory checks availability in source. It does not certify every shortcut on physical keyboards, every setting combination, live BBS compatibility or a native Windows installation.
 
+## Signal beta.2 additions
+
+| Context | Command | Result |
+| --- | --- | --- |
+| Signal terminal and desktop | Ctrl+K or Cmd+K | Command search. This key is reserved by Signal. |
+| Boards | Ctrl+G or Cmd+G | List or six-card gallery |
+| Gallery | Shift+Left or Right | Change directory tab |
+| Files, local module or SID | F5 | Play locally or launch external VSID |
+| Inside a D64, D71 or D81 | F6 | Disk Studio. Space stages a copy, Backspace undoes, Enter saves, Esc cancels. |
+| Tools → Sessions & macros | Transfer history, Resume saved tabs, Session replay | Local history, manual reconnect and opt-in replay |
+| Tools → Help & app | Check for updates | View published stable and beta tags on demand |
+| Settings → Devices & sessions | Back up library or Restore library | Review an unencrypted .cgtb file and merge new boards without login data |
+
+Signal stores `boardview` as `list` or `gallery`, `uitheme` as 0 through 4, and `tabrecovery` as 0 or 1. Tab recovery defaults to off. The gallery, themes and replay controls are documented in the [Signal guide](SIGNAL.md#new-in-the-local-preview).
+
 ## Signal additions
 
 The Signal desktop adds per-board profiles and favorites, four live tabs, notes, thumbnail management, the radio, the device browser, direct TLS and OS-backed login storage. See [the operating guide](SIGNAL.md). Esc backs out of the current function. F12 explicitly enters the terminal. The file browser assigns F8 to VICE and F9 to the Ultimate link. Those keys retain their separate meanings on Boards and in a live terminal.

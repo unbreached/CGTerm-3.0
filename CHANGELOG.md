@@ -3,6 +3,21 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── SIGNAL 3.1.0-beta.2 · LOCAL PREVIEW ───
+
+- Find commands and settings with Ctrl+K or Cmd+K. Switch directory layout with Ctrl+G or Cmd+G.
+- Browse six preview cards and choose from five desktop themes.
+- Keep Telnet negotiations moving in background tabs and menu dialogs.
+- Remember bookmarked tabs on request and choose which ones to reconnect.
+- Review 32 transfer results and replay a short, memory-only terminal clip.
+- Merge a directory backup with favorites and thumbnails. Keep login data separate.
+- Copy PRG, SEQ and USR files across disk images with eight levels of undo.
+- Listen to local tracker modules or open a SID in an installed VSID player.
+- Compare stable and beta tags with an explicit read-only GitHub check.
+- Add experimental Linux packages and installer tests for each desktop platform.
+
+See docs/BETA-TESTING.md for verification and known limitations.
+
 ─── SIGNAL 3.1.0-beta.1 · DECEMBER 2026 ───
 
 The first Signal desktop beta runs alongside classic CGTerm 3.0.9.
