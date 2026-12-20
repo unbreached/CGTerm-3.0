@@ -40,6 +40,8 @@ extern int cfg_splashfont;
 extern int cfg_menufont;
 extern int cfg_mono_ui;
 extern char cfg_board_tab[16];
+extern int cfg_gallery, cfg_theme, cfg_recovery;
+#define SIGNAL_THEME_COUNT 5
 extern char cfg_bookmarkfile[256];
 extern int cfg_termmode;
 extern int cfg_bookmark_termmode[];
@@ -70,6 +72,7 @@ int cfg_replace_binary(const char *path, const char *header, const void *bytes, 
 #ifdef WINDOWS
 FILE *cfg_windows_file(const char *path, int append);
 #endif
+FILE *cfg_private_read(const char *path);
 FILE *cfg_private_append(const char *path);
 int cfg_change_dir(char *dirbuffer, const char *newdir);
 void cfg_writeconfig(char **data, char *configfile);

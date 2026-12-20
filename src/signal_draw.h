@@ -69,6 +69,7 @@ void draw_spectrum(int x, int y, int w, int h);
 void copper(int x, int y, int w, Uint32 tint);
 void scene_backdrop(int modal);
 int scene_title(int x, int y, const char *s, int width, Uint32 tint);
+void gallery_art(int x, int y, unsigned seed);
 void studio(int x, int y, int width, int height, int platform, unsigned seed);
 void logo(int x, int y);
 void favorite_disk(int x, int y, int saved, int hot);

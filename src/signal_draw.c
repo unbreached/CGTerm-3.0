@@ -19,6 +19,22 @@ static unsigned atlas_bytes;
 static int py(int n) { return (int)floor(n * yscale + .5); }
 
 static int px(int n) { return (int)floor(n * scale + .5); }
+/* Remap only UI roles before drawing. Never filter terminal pixels, radio
+ * artwork or a board's actual capture. Signal is the unchanged default. */
+static Uint32 themed(Uint32 c) {
+  if (!cfg_theme || (unsigned)cfg_theme >= SIGNAL_THEME_COUNT) return c;
+  static const Uint32 colors[][14] = {
+    {BASE, PANEL, SUBTLE, EDGE, SELECTED, OUTLINE, INK, DIM, SOFT, ACCENT, MINT, VIOLET, BLACK, SELECT_EDGE},
+    {0x151347,0x211c68,0x40378f,0x5c55ad,0x393497,0x7770d8,0xf5f2ff,0xd1d2ff,0xb4aff9,0xacdbff,0xcac1ff,0xd6acff,0x151143,0x938cff},
+    {0x101e34,0x1d324e,0x234970,0x487095,0x144e88,0x6398b9,0xffffff,0xd2e6f4,0xaac3df,0xffb358,0x97eaff,0xffde9c,0x291e18,0x60b1ed},
+    {0x140e08,0x22190f,0x362310,0x68411c,0x463015,0x956335,0xffe6bc,0xe7c699,0xc7a779,0xffbf57,0xffd48c,0xff9967,0x221107,0xca8439},
+    {0x040f0b,0x0b2018,0x143126,0x305b43,0x17402b,0x477758,0xe2ffe6,0xb6e5c4,0x91bd9d,0x74ff91,0x71edcc,0xb0f88f,0x05170e,0x4ab275}
+  };
+  for (int i = 0; i < 14; ++i)
+    if (c == colors[0][i]) return colors[cfg_theme][i];
+  return c;
+}
+
 static Uint32 mix(Uint32 a, Uint32 b, int t) {
   Uint32 m = 0xff00ff;
   return ((((a & m) * (256 - t) + (b & m) * t) >> 8) & m) |
@@ -82,6 +98,7 @@ static void pixel(int x, int y, Uint32 color, int a) {
 }
 
 void rect(int x, int y, int w, int h, int r, Uint32 color) {
+  color = themed(color);
   int left = px(x), top = py(y), width = px(x + w) - left, height = py(y + h) - top;
   int i, j;
   SDL_Rect rc = {left, top, width > 0 ? width : 1, height > 0 ? height : 1};
@@ -179,6 +196,7 @@ int measure(const char *s, int size, enum Face face) {
  * offset is an ordinary label with a continuation mark. */
 static void draw_label(int x, int y, const char *s, int size, enum Face face, Uint32 color, int width,
                        int offset) {
+  color = themed(color);
   int start_x = px(x), end_x = px(x + width);
   int origin = start_x - (offset > 0 ? px(offset) : 0);
   int height;
@@ -327,6 +345,7 @@ void favorite_disk(int x, int y, int saved, int hot) {
 }
 
 void icon(int x, int y, enum Icon shape, Uint32 c) {
+  c = themed(c);
   int i;
 #define L(a, b, d, e) stroke(x + (a), y + (b), x + (d), y + (e), 1.85, c)
   switch (shape) {
@@ -808,6 +827,64 @@ static void scene_block(int x, int y, int width, int height, int l, int t, int w
   int left = l * width / 164, top = t * height / 84;
   rect(x + left, y + top, (l + w) * width / 164 - left, (t + h) * height / 84 - top, 0, color);
 }
+/* A locally generated cover until a caller saves a real welcome screen.
+ * Draw whole cells on a 142x77 grid. Only the endpoint selects the scene. */
+void gallery_art(int x, int y, unsigned seed) {
+  static const Uint32 hues[][4] = {
+    {0x151538,0x725ec0,0xff75b9,0xffd18e}, {0x081b33,0x1e7698,0x60efcf,0xfff099},
+    {0x270f39,0x8c357e,0xff7c75,0xffe6a3}, {0x111a40,0x395ace,0x9bcbff,0xd4fcff},
+    {0x211237,0x6a4999,0xdba0ff,0x95f6ff}, {0x131734,0x6a4269,0xff934b,0xffe9a2}};
+  const Uint32 *p = hues[next(&seed) % 6];
+  int sun = 26 + next(&seed)%90, radius = 11 + next(&seed)%12;
+  int phase = next(&seed)%70, mode = next(&seed)%3;
+#define BAR(l,t,w,h,c) rect(x+2*(l), y+2*(t), 2*(w), 2*(h), 0, c)
+  for (int j = 0; j < 56; j++) BAR(0,j,142,1,mix(p[0],p[1],j*j/13));
+  for (int i = 0; i < 78; ++i) {
+    int a = 1+next(&seed)%140, b = 1+next(&seed)%36;
+    BAR(a,b,1,1,i%4 ? p[1] : p[3]);
+    if (i%16 == 0) { BAR(a-1,b,3,1,p[3]); BAR(a,b-1,1,3,p[3]); }
+  }
+  for (int j = -radius; j <= radius; j++) {
+    if (j > 2 && !(j%4)) continue;
+    int r = (int)sqrt(radius*radius-j*j);
+    BAR(sun-r,29+j,2*r+1,1,mix(p[3],p[2],(j+radius)*125/radius));
+  }
+  for (int i = 0; i < 142; ++i) {
+    int high = 42 + (int)(6*sin((phase+i)*.12) + 2*sin(i*.36)) + next(&seed)%3;
+    BAR(i, high, 1, 56-high, mix(p[0],p[1],154));
+    int low = 46 + (int)(5*cos(phase+i*.1)) + next(&seed)%4;
+    BAR(i, low, 1, 56-low, p[0]);
+  }
+  if (mode == 0) {
+    for (int i=0; i<136;) {
+      int w = 3+next(&seed)%4, h = 4+next(&seed)%20;
+      BAR(i,56-h,w,h,0x0d0a21);
+      for (int j=2; j<h; j+=3) if (next(&seed)%3) BAR(i+1,56-h+j,1,1,p[2]);
+      i += w+1;
+    }
+  }
+  BAR(0,56,142,21,0x0b0b20);
+  if (mode == 1) {
+    for (int j=0;j<21;j++) {
+      if (j==0 || j==2 || j==5 || j==10 || j==18) BAR(0,56+j,142,1,p[1]);
+      for (int a=-8;a<=8;++a) {
+        int col=71+a*(7+j);
+        if (col>=0 && col<142) BAR(col,56+j,1,1,p[1]);
+      }
+    }
+  } else {
+    for (int j=0;j<21;j++) {
+      int width=1+next(&seed)%17;
+      BAR(sun-width,56+j,width+next(&seed)%13,1,mix(p[2],p[0],j*11));
+      for (int i=0;i<8;i++) {
+        int a=next(&seed)%134;
+        BAR(a,56+j,2+next(&seed)%7,1,mix(p[0],p[1],next(&seed)%166));
+      }
+    }
+  }
+#undef BAR
+}
+
 static void skyline(int x, int y, int width, int height, unsigned seed) {
   int i, j, k, a, b, r;
   Uint32 sky[] = {0x222046, 0x443570, 0x945383, 0xf48276, 0xffbc7c};

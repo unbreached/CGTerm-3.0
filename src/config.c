@@ -198,6 +198,23 @@ FILE *cfg_windows_file(const char *path, int append) {
 }
 #endif
 
+FILE *cfg_private_read(const char *path) {
+#ifdef WINDOWS
+  return cfg_windows_file(path, 0);
+#else
+  int fd = open(path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
+  struct stat st;
+  FILE *in;
+  if (fd < 0) return NULL;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+      st.st_nlink != 1 || !(in = fdopen(fd, "rb"))) {
+    close(fd);
+    return NULL;
+  }
+  return in;
+#endif
+}
+
 FILE *cfg_private_append(const char *path) {
 #ifdef WINDOWS
   return cfg_windows_file(path, 1);
@@ -238,6 +255,7 @@ int cfg_debugmode = 0;
 int cfg_splash = 1;
 int cfg_modem = 0;
 int cfg_splashfont = 6;  /* C64 Pro Mono */
+int cfg_gallery, cfg_theme, cfg_recovery;
 int cfg_mono_ui = 1;  /* Use the bundled terminal typeface unless Inter was selected. */
 char cfg_board_tab[16];  /* Signal directory category, empty for automatic selection. */
 int cfg_menufont = 8;  /* Edit Undo */
@@ -775,6 +793,12 @@ signed int cfg_readconfig(char *configfile) {
         cfg_splashfont = strtol(value, (char **)NULL, 10);
         if (cfg_splashfont < 0 || cfg_splashfont > 20) cfg_splashfont = 0;
 
+    } else if (!strcmp(key, "tabrecovery")) {
+        cfg_recovery = !strcmp(value, "1");
+    } else if (!strcmp(key, "boardview")) {
+        cfg_gallery = !strcmp(value, "gallery");
+    } else if (!strcmp(key, "uitheme")) {
+        cfg_theme = *value >= '0' && *value < '0' + SIGNAL_THEME_COUNT && !value[1] ? *value - '0' : 0;
     } else if (strcmp(key, "boardtab") == 0) {
         snprintf(cfg_board_tab, sizeof(cfg_board_tab), "%.15s", value);
     } else if (strcmp(key, "titlefont") == 0) {

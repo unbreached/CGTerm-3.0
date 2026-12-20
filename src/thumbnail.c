@@ -15,9 +15,13 @@
 typedef struct {
   char path[640], header[320];
 } Location;
-static Thumbnail cached;
-static char cached_header[320];
-static int present;
+/* Six visible cards and one spare for the detail view. */
+static struct CacheEntry {
+  Thumbnail image;
+  char header[320];
+  int present;
+} cache[7];
+static unsigned next_entry;
 
 static int location(Location *loc, const char *host, int port) {
   unsigned long long id = 14695981039346656037ULL;
@@ -40,9 +44,8 @@ static int location(Location *loc, const char *host, int port) {
 }
 
 void thumbnail_forget_cache(void) {
-  secret_clear(&cached, sizeof cached);
-  cached_header[0] = 0;
-  present = 0;
+  secret_clear(cache, sizeof cache);
+  next_entry = 0;
 }
 
 const Thumbnail *thumbnail_load(const char *host, int port) {
@@ -51,30 +54,19 @@ const Thumbnail *thumbnail_load(const char *host, int port) {
   FILE *in;
   size_t n;
   if (!location(&loc, host, port)) return NULL;
-  if (!strcmp(loc.header, cached_header)) return present ? &cached : NULL;
-  strcpy(cached_header, loc.header);
-  present = 0;
-#ifdef WINDOWS
-  in = cfg_windows_file(loc.path, 0);
-#else
-  {
-    struct stat st;
-    int fd = open(loc.path, O_RDONLY | O_NONBLOCK | O_CLOEXEC | O_NOFOLLOW);
-    if (fd < 0) return NULL;
-    if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() || st.st_nlink != 1 ||
-        !(in = fdopen(fd, "rb"))) {
-      close(fd);
-      return NULL;
-    }
-  }
-#endif
+  for (int i = 0; i < 7; ++i)
+    if (!strcmp(loc.header, cache[i].header)) return cache[i].present ? &cache[i].image : NULL;
+  struct CacheEntry *entry = &cache[next_entry++ % 7];
+  strcpy(entry->header, loc.header);
+  entry->present = 0;
+  in = cfg_private_read(loc.path);
   if (!in) return NULL;
   n = strlen(loc.header);
-  present = fread(header, 1, n, in) == n && !memcmp(header, loc.header, n) &&
-            fread(cached.rgb, 1, sizeof cached.rgb, in) == sizeof cached.rgb && fgetc(in) == EOF &&
+  entry->present = fread(header, 1, n, in) == n && !memcmp(header, loc.header, n) &&
+            fread(entry->image.rgb, 1, sizeof entry->image.rgb, in) == sizeof entry->image.rgb && fgetc(in) == EOF &&
             !ferror(in);
   fclose(in);
-  return present ? &cached : NULL;
+  return entry->present ? &entry->image : NULL;
 }
 
 int thumbnail_save(const char *host, int port, const Thumbnail *image) {

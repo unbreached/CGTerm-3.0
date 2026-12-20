@@ -80,25 +80,55 @@ static const char *xfer_protocol_name(Protocol p) {
   }
 }
 
+/* Recent transfers are session-local and independent of file logging.
+ * Never display the full path or embed control characters in log records. */
+static char recent[32][224];
+static unsigned recent_index, recent_count;
+
+int xfer_recent(const char **items) {
+  for (unsigned i = 0; i < recent_count; ++i)
+    items[i] = recent[(recent_index + 31 - i) % 32];
+  return (int)recent_count;
+}
+
+static void log_label(char *out, size_t cap, const char *text) {
+  snprintf(out, cap, "%s", text ? text : "-");
+  for (; *out; ++out)
+    if ((unsigned char)*out < 32 || *out == 127) *out = ' ';
+}
+
 /* One line per completed or failed transfer in the per-user transfer log:
  * date, host, protocol, direction, name, bytes, seconds, cps, result. */
 void xfer_log_result(const char *direction, const char *name, long bytes, unsigned int ms, const char *result) {
   FILE *f;
   xfer_trace_flush();
-  dbg("--- result: %s %s %ld bytes %s\n", direction, name ? name : "-", bytes, result);
+  const char *base = name;
+  for (const char *p = name; p && *p; ++p)
+    if (*p == '/' || *p == '\\') base = p+1;
+  char file[256], host[256];
+  log_label(file, sizeof file, base);
+  log_label(host, sizeof host, cfg_connect_name[0] ? cfg_connect_name : cfg_host);
+  dbg("--- result: %s %s %ld bytes %s\n", direction, file, bytes, result);
   char path[600];
   time_t now = time(NULL);
   struct tm *tm_info = localtime(&now);
   double secs = ms / 1000.0;
 
+  if (!tm_info) return;
+  snprintf(recent[recent_index], sizeof recent[0],
+           "%02d:%02d  %-4.4s  %-8.8s  %8ld B  %6.0f B/s  %-10.10s  %.100s",
+           tm_info->tm_hour, tm_info->tm_min, direction, xfer_protocol_name(xfer_protocol),
+           bytes, secs > 0.05 ? bytes / secs : 0.0, result, file);
+  recent_index = (recent_index + 1) % 32;
+  if (recent_count < 32) ++recent_count;
   if (!cfg_transferlog) return;
   cfg_user_file(path, sizeof(path), "cgterm-transfers.log");
   if ((f = cfg_private_append(path)) == NULL) return;
   fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d  %-24s %-12s %-4s %-32s %8ld bytes %7.1f s %5.0f cps  %s\n",
           tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
           tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec,
-          cfg_connect_name[0] ? cfg_connect_name : (cfg_host ? cfg_host : "-"),
-          xfer_protocol_name(xfer_protocol), direction, name ? name : "-",
+          host,
+          xfer_protocol_name(xfer_protocol), direction, file,
           bytes, secs, secs > 0.05 ? bytes / secs : 0.0, result);
   fclose(f);
 }

@@ -12,6 +12,7 @@
 #include "keyboard.h"
 #include "ui.h"
 #include "net.h"
+#include "xfer.h"
 #include "modem.h"
 #include "vice.h"
 #include "radio.h"
@@ -53,6 +54,7 @@ enum {
   STATUS_LINE,
   TITLE_FONT,
   MENU_FONT,
+  DESKTOP_THEME,
   INTRO_FONT,
   SOUND_FX,
   VOLUME,
@@ -65,11 +67,12 @@ enum {
   SEQ_PATH,
   SCREEN_PATH,
   VICE_PATH,
+  RECOVER_TABS,
   ULTIMATE_ADDRESS,
   PREFERENCES
 };
 enum { GROUPS = 6 };
-static const int group_start[GROUPS + 1] = {LANGUAGE,    TERMINAL_MODE, ZOOM,       SOUND_FX,
+static const int group_start[GROUPS + 1] = {LANGUAGE,    TERMINAL_MODE, ZOOM,       INTRO_FONT,
                                             AUTO_ZMODEM, VICE_PATH,     PREFERENCES};
 static int group_for(int row) {
   int group = 0;
@@ -89,6 +92,8 @@ enum {
   RECORD_MACRO,
   PLAY_MACRO,
   ABORT_PLAY,
+  TRANSFER_HISTORY,
+  LAST_TABS,
   BBS_RADIO,
   WAR_DIALER,
   START_ART,
@@ -109,7 +114,7 @@ enum { NEW_IMAGE, BROWSE_DISKS, UNMOUNT, LOAD_SEQ, POST_SEQ, SAVE_SEQ, CHECK_LIN
 static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_u, SDLK_l, SDLK_p, SDLK_s, SDLK_c};
 static const SDLKey tool_keys[TOOLCOUNT] = {
     SDLK_d, SDLK_t, SDLK_r, SDLK_UNKNOWN, SDLK_x,       SDLK_i,        SDLK_k,       SDLK_m, SDLK_c,
-    SDLK_v, SDLK_a, SDLK_b, SDLK_w,       SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
+    SDLK_v, SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_b, SDLK_w,       SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
 static const int top_tabs[] = {DIRECTORY, SESSION, FILES, SETTINGS};
 enum { TOP_TABS = sizeof top_tabs / sizeof top_tabs[0] };
 enum { ALL_BOARDS, FAVORITES, FIRST_PLATFORM, CALLS = 6, FILTER_COUNT };
@@ -189,6 +194,10 @@ static const char *capture_name(void) {
 }
 static const char *tool_name(int i) {
   switch (i) {
+  case TRANSFER_HISTORY:
+    return T("Transfer history", "Överföringshistorik", "Transferverlauf");
+  case LAST_TABS:
+    return T("Resume saved tabs", "Återuppta sparade flikar", "Gespeicherte Tabs öffnen");
   case DIAL:
     return quick_title();
   case TRANSFER:
@@ -264,6 +273,8 @@ static int total(void) {
   if (tab == FILES) return FILECOUNT;
   return count;
 }
+enum { GALLERY_PAGE = 6 };
+static int gallery(void) { return cfg_gallery && !quick && tab < SESSION; }
 static void select_row(int i) {
   int n = total();
   selected = !n || i < 0 ? 0 : i >= n ? n - 1 : i;
@@ -273,6 +284,10 @@ static void select_row(int i) {
   }
   if (tab == SETTINGS) {
     first = group_start[group_for(selected)];
+    return;
+  }
+  if (gallery()) {
+    first = selected / GALLERY_PAGE * GALLERY_PAGE;
     return;
   }
   if (first > selected) first = selected;
@@ -402,6 +417,8 @@ enum {
 
   PLAY_MODEM,
   OPEN_RADIO,
+  GALLERY_TOGGLE,
+  PALETTE_TARGET,
   GROUP_TARGET = 75,
   FILTER_TAB = 90,
   FAVORITE_TARGET = 100,
@@ -1151,10 +1168,48 @@ static void row_bg(int row, int y) {
   } else if (hot)
     rect(30, y + 1, width, h - 4, 4, 0x191733);
 }
+static void toggle_gallery(void) {
+  cfg_gallery = !cfg_gallery;
+  save("boardview", cfg_gallery ? "gallery" : "list");
+  board_details = 0;
+  select_row(selected);
+}
+
+static void gallery_cards(void) {
+  char page[64];
+  snprintf(page, sizeof page, "%d / %d", first / GALLERY_PAGE + 1,
+           (total() + GALLERY_PAGE - 1) / GALLERY_PAGE);
+  right(928, 110, page, 14, MONO, DIM);
+  for (int i = first; i < total() && i < first + GALLERY_PAGE; ++i) {
+    Board d = board_at(i);
+    int slot = i - first, x = 30 + slot % 3 * 304, y = 194 + slot / 3 * 216;
+    int hot = target(x, y, 292, 205, ROW_ID + slot);
+    int active = i == selected;
+    Uint32 border = active ? ACCENT : hot ? MINT : EDGE;
+    rect(x, y, 292, 205, 5, border);
+    rect(x + 2, y + 2, 288, 201, 4, active ? SELECTED : PANEL);
+    const Thumbnail *image = thumbnail_load(d.host, d.port);
+    if (image) {
+      rect(x + 4, y + 4, 284, 154, 0, BLACK);
+      draw_thumbnail(x + 4, y + 4, 284, 154, image);
+    } else {
+      unsigned seed = 0;
+      for (const char *p = d.host; *p; ++p) seed = seed * 31 + (unsigned char)*p;
+      gallery_art(x + 4, y + 4, seed ^ (unsigned)d.port);
+    }
+    computer_icon(x + 12, y + 172, profiles[d.mode].platform);
+    label(x + 44, y + 181, d.name, 15, BOLD, active ? ACCENT : INK, 201);
+    if (d.index >= 0) {
+      int over = target(x + 246, y + 160, 43, 42, FAVORITE_TARGET + slot);
+      favorite_disk(x + 251, y + 165, cfg_favorite[d.index], over);
+    }
+  }
+}
+
 static void directory(void) {
   int i, n = total();
   char str[320];
-  const char *title = quick ? quick_title() : T("Board directory", "BBS-katalog", "Boardverzeichnis");
+  const char *title = quick ? quick_title() : T("Board directory", "BBS-katalog", "BBS-Verzeichnis");
   scene_title(30, 110, title, 252, MINT);
   if (!quick) {
     int hot = target(LIST_END - 151, 87, 151, 46, ADD_BOARD);
@@ -1192,7 +1247,16 @@ static void directory(void) {
     right(562, 110, "Esc", 13, MONO, SOFT);
   }
   {
-    int left = 30, end = quick ? 574 : LIST_END, search_y = quick ? 144 : 192;
+    int left = gallery() ? 492 : 30;
+    int end = gallery() ? 880 : quick ? 574 : LIST_END - 48;
+    int search_y = gallery() ? 143 : quick ? 144 : 192;
+    if (!quick) {
+      int hot = target(end + 6, search_y - 1, 42, 40, GALLERY_TOGGLE);
+      rect(end + 8, search_y, 40, 38, 4, hot ? SUBTLE : PANEL);
+      if (gallery()) {
+        for (int j = 0; j < 3; j++) rect(end + 18, search_y + 11 + 7*j, 20, 2, 0, ACCENT);
+      } else icon(end + 18, search_y + 9, BOARDS, hot ? INK : MINT);
+    }
     const char *field = quick ? address : query;
     const char *hint =
         quick ? T("Host or IP address, optional port", "Värd eller IP-adress, valfri port",
@@ -1219,6 +1283,10 @@ static void directory(void) {
         right(end - 16, search_y + 19, str, 13, MONO, SOFT);
       }
     }
+  }
+  if (gallery() && n) {
+    gallery_cards();
+    return;
   }
   if (quick) {
     TXT(32, 220, T("Examples", "Exempel", "Beispiele"), 17, BOLD, INK);
@@ -1295,8 +1363,14 @@ static void directory(void) {
   card(board_at(selected));
 }
 
+static const char *const themes[SIGNAL_THEME_COUNT] = {
+    "Signal", "C64 Blue", "Workbench", "Amber CRT", "Green Phosphor"};
 static const char *pref_name(int i) {
   switch (i) {
+  case RECOVER_TABS:
+    return T("Remember open tabs", "Kom ihåg flikar", "Offene Tabs merken");
+  case DESKTOP_THEME:
+    return T("Desktop theme", "Skrivbordstema", "Desktop-Design");
   case LANGUAGE:
     return T("Interface language", "Gränssnittsspråk", "Sprache");
   case PROFILE:
@@ -1364,7 +1438,7 @@ static const char *pref_name(int i) {
   }
 }
 static const char *enabled_text(int on) { return on ? T("On", "På", "Ein") : T("Off", "Av", "Aus"); }
-static int adjustable(int i) { return i < UPLOAD_PATH && i != TEXT_MACROS; }
+static int adjustable(int i) { return (i < UPLOAD_PATH && i != TEXT_MACROS) || i == RECOVER_TABS; }
 static const char *pref_value(int i) {
   static char number[35];
   switch (i) {
@@ -1386,6 +1460,10 @@ static const char *pref_value(int i) {
     return gfx_get_font() ? T("Lower", "Små", "Klein") : T("Upper", "Stora", "Groß");
   case TERMINAL_MODE:
     return profile_encoding(cfg_display);
+  case RECOVER_TABS:
+    return enabled_text(cfg_recovery);
+  case DESKTOP_THEME:
+    return themes[cfg_theme];
   case TITLE_FONT:
     return cfg_mono_ui ? "JetBrains Mono" : "Inter";
   case MENU_FONT:
@@ -1552,7 +1630,7 @@ static void more(void) {
     int tools = tab == SESSION;
     int group = tools ? tool_group(selected) : group_for(selected);
     const char *sections[] = {T("Connection", "Anslutning", "Verbindung"),
-                              T("Macros", "Makron", "Makros"),
+                              T("Sessions & macros", "Samtal och makron", "Sitzungen & Makros"),
                               T("Scene & radio", "Scen och radio", "Szene und Radio"),
                               T("Help & app", "Hjälp och app", "Hilfe und App")};
     const enum Icon tool_icons[] = {TERMINAL, COPY, RADIO_ICON, BOARDS};
@@ -1561,7 +1639,7 @@ static void more(void) {
                               T("Display", "Bildskärm", "Anzeige"),
                               T("Audio & startup", "Ljud och start", "Ton und Start"),
                               T("Transfers & folders", "Överföring och mappar", "Transfer und Ordner"),
-                              T("Devices", "Enheter", "Geräte")};
+                              T("Devices & sessions", "Enheter och samtal", "Geräte & Sitzungen")};
     const enum Icon settings_icons[] = {TOOLS, TERMINAL, SLIDERS, BOLT, FOLDER, TERMINAL};
     const char **names = tools ? sections : settings;
     const enum Icon *icons = tools ? tool_icons : settings_icons;
@@ -1596,12 +1674,12 @@ static void more(void) {
       right(SIDE + 292, 477, "F2", 14, CODE, INK);
     }
     if (!tools && group == group_for(MODEM_FX)) {
-      int hot = target(30, 452, 544, 64, PLAY_MODEM);
-      panel(30, 452, 544, 64, 5, hot ? ACCENT : OUTLINE, PANEL);
-      icon(48, 474, TERMINAL, ACCENT);
-      TXT(82, 484, T("Preview dial-up", "Förhandslyssna", "Modem anhören"), 17, BOLD, INK);
-      right(457, 484, "ATDT  /  13.5 s", 14, MONO, MINT);
-      keycap(471, 484, T("Space", "Mellanslag", "Leertaste"));
+      int hot = target(30, 522, 544, 64, PLAY_MODEM);
+      panel(30, 522, 544, 64, 5, hot ? ACCENT : OUTLINE, PANEL);
+      icon(48, 544, TERMINAL, ACCENT);
+      TXT(82, 554, T("Preview dial-up", "Förhandslyssna", "Modem anhören"), 17, BOLD, INK);
+      right(457, 554, "ATDT  /  13.5 s", 14, MONO, MINT);
+      keycap(471, 554, T("Space", "Mellanslag", "Leertaste"));
     }
   }
   int end = tab == SETTINGS  ? group_start[group_for(selected) + 1]
@@ -1754,6 +1832,12 @@ static void hints(void) {
     TXT(77, 651, login_title(), 16, UI, DIM);
     return;
   }
+  if (hovering == GALLERY_TOGGLE) {
+    keycap(30, 651, "Ctrl+G");
+    TXT(120, 651, gallery() ? T("List view", "Listvy", "Liste") : T("Gallery", "Galleri", "Galerie"),
+        15, UI, DIM);
+    return;
+  }
   if (hovering == PHOTO) {
     keycap(30, 651, "F6");
     TXT(77, 651, T("Manage board thumbnail", "Hantera miniatyr", "Vorschaubild verwalten"), 16, UI,
@@ -1769,6 +1853,16 @@ static void hints(void) {
                                   "Enter verbindet     Tab wechselt Modus     Esc bricht ab");
     TXT(30, 651, s, 16, UI, notice == saved_board ? ACCENT : notice ? RED : DIM);
     return;
+  }
+  if (tab < SESSION) {
+    int hot = target(528, 634, 224, 34, PALETTE_TARGET);
+#ifdef __APPLE__
+    const char *hint = "Cmd+K";
+#else
+    const char *hint = "Ctrl+K";
+#endif
+    TXT(536, 651, hint, 13, CODE, hot ? INK : MINT);
+    TXT(603, 651, T("Commands", "Kommandon", "Befehle"), 14, UI, hot ? ACCENT : DIM);
   }
   /* Keep the actions relevant to this view, with the full Esc command
    * strip available on entry from the terminal. */
@@ -2321,7 +2415,11 @@ static void run_action(SDLKey key) {
     gfx_vbl();
   }
 }
-static int command_pending;
+static int command_pending, palette_pending;
+static int palette_key(SDL_keysym sym) {
+  return sym.sym == SDLK_k && (sym.mod & (KMOD_CTRL | KMOD_META)) &&
+         !(sym.mod & (KMOD_ALT | KMOD_SHIFT));
+}
 void orbit_escape(void) {
   command_pending = 1;
   orbit_show();
@@ -2430,6 +2528,11 @@ static int workspace_event(SDL_Event *event) {
         (sym.sym == SDLK_LEFT || sym.sym == SDLK_RIGHT)) {
       tabs_move(tabs_current(), tabs_current() + (sym.sym == SDLK_LEFT ? -1 : 1));
       gfx_vbl();
+      return 1;
+    }
+    if (palette_key(sym)) {
+      palette_pending = 1;
+      orbit_show();
       return 1;
     }
     int shortcut = direct_key(sym);
@@ -2581,6 +2684,7 @@ static int workspace_event(SDL_Event *event) {
   return 1;
 }
 void orbit_init(void) {
+  tabs_recovery_init();
   category = default_category();
   tab = category == CALLS ? HISTORY : DIRECTORY;
   board_first = board_selected = first = selected = 0;
@@ -2654,6 +2758,18 @@ static void change_setting(int delta) {
   char value[24];
   int i;
   switch (selected) {
+  case RECOVER_TABS:
+    cfg_recovery ^= 1;
+    save("tabrecovery", cfg_recovery ? "1" : "0");
+    if (!tabs_checkpoint()) notice = T("Could not update saved tabs.", "Kunde inte spara flikar.",
+                                       "Tabs konnten nicht gespeichert werden.");
+    break;
+  case DESKTOP_THEME:
+    cfg_theme = (cfg_theme + delta + SIGNAL_THEME_COUNT) % SIGNAL_THEME_COUNT;
+    snprintf(value, sizeof value, "%d", cfg_theme);
+    save("uitheme", value);
+    gfx_status_refresh();
+    break;
   case LANGUAGE:
     cfg_language = (cfg_language + delta + 3) % 3;
     save("language", languages[cfg_language]);
@@ -2828,6 +2944,7 @@ static void dial(Board d, int manual, int replace) {
     }
     return;
   }
+  if (cfg_recovery) tabs_checkpoint();
   if (!manual && d.index >= 0) login_start(cfg_host, cfg_port);
   gfx_status_refresh();
   gfx_vbl();
@@ -2879,6 +2996,69 @@ static void input(const SDL_keysym *s) {
   }
 }
 
+/* The palette reuses existing command handlers and confirmation dialogs.
+ * Settings open at the matching row without changing its current value. */
+static int choose_command(void) {
+  enum { LIMIT = 3 + FILECOUNT + TOOLCOUNT + PREFERENCES };
+  const char *labels[LIMIT];
+  char names[LIMIT][132];
+  int views[LIMIT], rows[LIMIT], count = 0;
+  const char *boards[] = {tab_name(DIRECTORY), T("Gallery", "Galleri", "Galerie"),
+                          T("Add board", "Ny BBS", "Neues Board")};
+  for (int view = DIRECTORY; view <= SETTINGS; ++view) {
+    if (view == HISTORY) continue;
+    int n = view == DIRECTORY ? 3 : view == FILES ? FILECOUNT : view == SESSION ? TOOLCOUNT : PREFERENCES;
+    for (int i = 0; i < n; ++i) {
+      if (view == SESSION && i == QUIT_APP) continue;
+      const char *text = view == DIRECTORY ? boards[i] : view == SESSION ? tool_name(i) :
+                         view == FILES ? file_name(i) : pref_name(i);
+      snprintf(names[count], sizeof names[count], "%-15s  %s", tab_name(view), text);
+      labels[count] = names[count];
+      views[count] = view;
+      rows[count++] = i;
+    }
+  }
+  int id = signal_choose(T("Commands", "Kommandon", "Befehle"),
+      T("Type to filter. Use the arrow keys to select.", "Skriv för att söka. Välj med pilarna.",
+        "Filtern und mit Pfeiltasten auswählen."), labels, count, T("Open", "Öppna", "Öffnen"));
+  if (id < 0) return -1;
+  int row = rows[id];
+  switch_tab(views[id]);
+  if (tab < SESSION) {
+    if (row == 2) manage_board(1, 0);
+    else if (gallery() != row) toggle_gallery();
+    return 0;
+  }
+  select_row(row);
+  return tab == SETTINGS ? 0 : 1;
+}
+
+static Board restore_board(void) {
+  int ids[MAX_BOARD_TABS];
+  char descriptions[MAX_BOARD_TABS][432];
+  const char *names[MAX_BOARD_TABS];
+  int n = tabs_previous(ids);
+  if (!n) {
+    notice = cfg_recovery ? T("No saved tabs from last time.", "Inga sparade flikar.", "Keine gespeicherten Tabs.")
+                          : T("Enable Remember open tabs under Settings > Devices.",
+                              "Aktivera Kom ihåg flikar under Inställningar > Enheter.",
+                              "Offene Tabs merken unter Einstellungen > Geräte aktivieren.");
+    return (Board){0};
+  }
+  for (int j = 0; j < n; ++j) {
+    int i = ids[j];
+    snprintf(descriptions[j], sizeof descriptions[j], "%s  /  %s:%d",
+             cfg_bookmark_alias[i], cfg_bookmark_host[i], cfg_bookmark_port[i]);
+    names[j] = descriptions[j];
+  }
+  int j = signal_choose(tool_name(LAST_TABS), T("Connect without auto-login.", "Anslut utan automatisk inloggning.",
+      "Ohne Auto-Login verbinden."), names, n, T("Connect", "Anslut", "Verbinden"));
+  if (j < 0) return (Board){0};
+  int i = ids[j];
+  return (Board){cfg_bookmark_alias[i], cfg_bookmark_host[i], NULL, cfg_bookmark_port[i],
+                 cfg_bookmark_termmode[i], -1};
+}
+
 void orbit_show(void) {
   SDL_Event ev;
   SDLKey command = SDLK_UNKNOWN;
@@ -2915,8 +3095,15 @@ void orbit_show(void) {
     SDLKey key;
     int id = -1;
     memset(&sym, 0, sizeof(sym));
-    tabs_idle();
-    if (dock_height) {
+    int from_terminal = palette_pending;
+    if (from_terminal) {
+      palette_pending = 0;
+      memset(&ev, 0, sizeof ev);
+      ev.type = SDL_KEYDOWN;
+      ev.key.keysym.sym = SDLK_k;
+      ev.key.keysym.mod = KMOD_CTRL;
+    } else if (dock_height) {
+      tabs_idle();
       if (timer_get_ticks() - last_frame >= 40) draw_dock(SDL_GetVideoSurface());
       if (!SDL_PollEvent(&ev)) {
         SDL_Delay(8);
@@ -2974,7 +3161,10 @@ void orbit_show(void) {
         command = action_key;
         break;
       }
-      if (id == ADD_BOARD || id == EDIT_BOARD) {
+      if (id == GALLERY_TOGGLE) {
+        toggle_gallery();
+        last_row = -1;
+      } else if (id == ADD_BOARD || id == EDIT_BOARD) {
         manage_board(id == ADD_BOARD, 0);
         last_row = -1;
       } else if (id >= FILTER_TAB && id < FILTER_TAB + FILTER_COUNT) {
@@ -3071,7 +3261,22 @@ void orbit_show(void) {
       }
     } else if (ev.type != SDL_VIDEOEXPOSE && ev.type != SDL_ACTIVEEVENT)
       continue;
+    if (!testing && (id == PALETTE_TARGET || palette_key(sym))) {
+      int picked = choose_command();
+      commands = 0;
+      hovering = last_row = -1;
+      if (picked < 0 && from_terminal) break;
+      if (picked <= 0) { draw(); continue; }
+      memset(&sym, 0, sizeof sym);
+      sym.sym = SDLK_RETURN;
+    }
     key = sym.sym;
+    if (!quick && tab < SESSION && key == SDLK_g && (sym.mod & (KMOD_CTRL | KMOD_META)) &&
+        !(sym.mod & KMOD_ALT)) {
+      toggle_gallery();
+      draw();
+      continue;
+    }
     if (ev.type == SDL_KEYDOWN && direct_key(sym)) {
       command = direct_key(sym);
       break;
@@ -3189,7 +3394,9 @@ void orbit_show(void) {
       } else if (*query) {
         query[0] = 0;
         filter();
-      } else if (net_connected())
+      } else if (gallery())
+        toggle_gallery();
+      else if (net_connected())
         done = 1;
     } else if (!quick && tab < SESSION && sym.unicode == '?') {
       signal_help();
@@ -3267,7 +3474,17 @@ void orbit_show(void) {
         command = file_keys[selected];
         done = 1;
       } else if (tab == SESSION) {
-        if (selected == TEST) {
+        if (selected == LAST_TABS) {
+          destination = restore_board();
+          launch = done = destination.host != NULL;
+        } else if (selected == TRANSFER_HISTORY) {
+          const char *entries[32];
+          int n = xfer_recent(entries);
+          if (!n) notice = T("No transfers yet.", "Inga överföringar än.", "Noch keine Transfers.");
+          else signal_choose(tool_name(TRANSFER_HISTORY),
+                   T("Last 32 transfers this session", "De senaste 32 överföringarna", "Letzte 32 Transfers"),
+                   entries, n, T("Close", "Stäng", "Schließen"));
+        } else if (selected == TEST) {
           testing = !testing;
           probe[0] = 0;
         } else if (selected == WAR_DIALER)
@@ -3293,7 +3510,7 @@ void orbit_show(void) {
           signal_ultimate(NULL, NULL);
         else if (selected == VICE_PATH)
           signal_vice();
-        else if (selected >= UPLOAD_PATH) {
+        else if (selected >= UPLOAD_PATH && selected < RECOVER_TABS) {
           folder = selected - UPLOAD_PATH;
           done = 1;
         } else
@@ -3315,12 +3532,16 @@ void orbit_show(void) {
     } else if (tab == SETTINGS && (key == SDLK_PAGEUP || key == SDLK_PAGEDOWN)) {
       int group = group_for(selected) + (key == SDLK_PAGEUP ? -1 : 1);
       if (group >= 0 && group < GROUPS) select_row(group_start[group]);
-    } else if (tab < SESSION && (key == SDLK_LEFT || key == SDLK_RIGHT))
+    } else if (gallery() && (key == SDLK_UP || key == SDLK_DOWN))
+      select_row(selected + (key == SDLK_UP ? -3 : 3));
+    else if (gallery() && (key == SDLK_LEFT || key == SDLK_RIGHT) && !(sym.mod & KMOD_SHIFT))
+      select_row(selected + (key == SDLK_LEFT ? -1 : 1));
+    else if (tab < SESSION && (key == SDLK_LEFT || key == SDLK_RIGHT))
       choose_category((category + (key == SDLK_LEFT ? -1 : 1) + FILTER_COUNT) % FILTER_COUNT);
     else if (key == SDLK_PAGEUP)
-      select_row(selected - ROWS);
+      select_row(selected - (gallery() ? GALLERY_PAGE : ROWS));
     else if (key == SDLK_PAGEDOWN)
-      select_row(selected + ROWS);
+      select_row(selected + (gallery() ? GALLERY_PAGE : ROWS));
     else if ((key == SDLK_LEFT || key == SDLK_RIGHT) && tab == SETTINGS) {
       if (adjustable(selected)) change_setting(key == SDLK_LEFT ? -1 : 1);
     } else if (key == SDLK_UP || key == SDLK_LEFT)

@@ -2,6 +2,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
+#include <ctype.h>
 #include "modem.h"
 #include "vice.h"
 #include "ultimate.h"
@@ -194,6 +195,61 @@ static void field(int id, int x, int y, int w, const char *title, char *s, int a
   label(x + 12, y + 22, s + left, 16, MONO, INK, w - 24);
   if (active) rect(x + 12 + caret, y + 12, 2, 20, 0, ACCENT);
 }
+/* Reusable keyboard-first picker. The array and the strings stay owned
+ * by the caller. Activating a row still needs an explicit Enter or click. */
+static int picker_match(const char *item, const char *filter) {
+  if (!*filter) return 1;
+  for (; *item; ++item) {
+    int i = 0;
+    while (filter[i] && item[i] &&
+           tolower((unsigned char)item[i]) == tolower((unsigned char)filter[i])) ++i;
+    if (!filter[i]) return 1;
+  }
+  return 0;
+}
+
+int signal_choose(const char *title, const char *hint, const char *const *items, int count,
+                  const char *confirm) {
+  enum { VISIBLE = 7 };
+  char query[96] = "", number[40];
+  int selected = 0, first = 0, matches[256];
+  size_t cursor = 0;
+  if (count < 0 || count > 256) return -1;
+  while (start_dialog(title, 1)) {
+    int n = 0;
+    for (int i = 0; i < count; ++i)
+      if (picker_match(items[i], query)) matches[n++] = i;
+    if (selected >= n) selected = n ? n - 1 : 0;
+    if (selected < 0) selected = 0;
+    if (selected < first) first = selected;
+    if (selected >= first + VISIBLE) first = selected + 1 - VISIBLE;
+    field(9, 88, 124, 704, T("Search", "Sök", "Suchen"), query, 1, cursor);
+    snprintf(number, sizeof number, "%d/%d", n ? selected + 1 : 0, n);
+    right(873, 146, number, 14, MONO, MINT);
+    for (int j = first; j < n && j < first + VISIBLE; ++j) {
+      int y = 184 + 45 * (j-first), active = selected == j;
+      int hot = area(FIRST + j-first, 84, y, 792, 42);
+      if (active || hot) rect(84, y, 792, 42, 4, active ? SELECTED : SUBTLE);
+      if (active) rect(84, y, 3, 42, 0, ACCENT);
+      label(103, y+21, items[matches[j]], 15, active ? CODE : MONO, active ? ACCENT : INK, 729);
+      if (active) icon(841, y+11, ENTER, ACCENT);
+    }
+    if (!n) label(104, 221, T("No matches", "Inga träffar", "Keine Treffer"), 16, UI, DIM, 690);
+    buttons(hint, n ? confirm : NULL, 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id >= FIRST && first + id-FIRST < n) return matches[first+id-FIRST];
+    if (id == SAVE && n) return matches[selected];
+    if (k.sym == SDLK_DOWN) ++selected;
+    else if (k.sym == SDLK_UP) --selected;
+    else if (k.sym == SDLK_PAGEDOWN) selected += VISIBLE;
+    else if (k.sym == SDLK_PAGEUP) selected -= VISIBLE;
+    else if (k.sym != SDLK_UNKNOWN && type_text(k, query, sizeof query, &cursor)) first = selected = 0;
+  }
+  return -1;
+}
+
 static const char *invalid(void) {
   return T("Check the value and length.", "Kontrollera värde och längd.", "Wert und Länge prüfen.");
 }

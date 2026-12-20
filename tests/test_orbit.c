@@ -381,6 +381,14 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   orbit_show();
   assert(net_connected() && cfg_port == port && !cfg_termmode && cfg_columns == 40);
   assert(tabs_count() == 2 && tabs_current() == 1);
+  cfg_recovery = 1;
+  assert(tabs_checkpoint());
+  tabs_recovery_init();
+  int ids[MAX_BOARD_TABS];
+  assert(tabs_previous(ids) >= 1);
+  assert(cfg_bookmark_port[ids[0]] == first_port);
+  cfg_recovery = 0;
+  assert(tabs_checkpoint() && !tabs_previous(ids));
   int peer = accept(listener, NULL, NULL);
   struct timeval limit = {2, 0};
   assert(peer >= 0 && !setsockopt(peer, SOL_SOCKET, SO_RCVTIMEO, &limit, sizeof limit));
@@ -797,6 +805,26 @@ int main(int argc, char **argv) {
     switch_tab(DIRECTORY);
     Board d = board_at(0);
     assert(d.index == 0);
+    modified(SDLK_g, KMOD_CTRL);
+    key(SDLK_RIGHT,0);
+    key(SDLK_F12,0);
+    orbit_show();
+    assert(gallery() && selected == 1 && draw() && hit(380,225) == ROW_ID + 1);
+    modified(SDLK_g, KMOD_META);
+    modified(SDLK_k, KMOD_META);
+    for (const char *p = "theme"; *p; ++p) key(*p,*p);
+    key(SDLK_RETURN,13);
+    key(SDLK_F12,0);
+    orbit_show();
+    assert(tab == SETTINGS && selected == DESKTOP_THEME && cfg_theme == 0 && !cfg_gallery);
+    for (int i = 1; i <= SIGNAL_THEME_COUNT; ++i) {
+      change_setting(1);
+      assert(cfg_theme == i % SIGNAL_THEME_COUNT && draw());
+    }
+    switch_tab(DIRECTORY);
+    select_row(0);
+    assert(draw());
+    puts("Signal: gallery, Cmd+K, filtered command and theme cycling passed");
     assert(draw() && hit(CARD_X + 10, 110) == PHOTO && hit(LIST_END - 12, 110) == ADD_BOARD);
     assert(draw() && hit(872, 515) == BOARD_DETAILS && hit(555, 515) == BOARD_NOTES &&
            hit(690, 515) == ACCOUNT);
@@ -1506,6 +1534,13 @@ int main(int argc, char **argv) {
     assert(selected == BBS_RADIO && r.volume == 45 && r.state == RADIO_OFF);
     puts("Signal: muted launch, repeated modem stop, dial cancel, preview, offline dialer and radio "
          "passed");
+  }
+  {
+    const char *entries[32];
+    cfg_transferlog = 0;
+    for (int i=0; i<36; i++) xfer_log_result("send", "/private/folder/a\nname.prg", i, 1000, "ok");
+    assert(xfer_recent(entries)==32 && strstr(entries[0], "35 B") && strstr(entries[0], "a name.prg") &&
+           !strstr(entries[0], "private") && !strchr(entries[0], '\n'));
   }
   assert(vice_format("demo file.d64") && vice_format("INTRO.PRG") && vice_format("Disk.d81"));
   assert(!vice_format("../disk.d64") && !vice_format("disk.d64.exe") && !vice_format("disk:run.d64"));

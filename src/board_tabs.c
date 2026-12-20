@@ -1,4 +1,5 @@
 #include <stdio.h>
+#include <errno.h>
 #include <string.h>
 #include <SDL.h>
 #include "board_tabs.h"
@@ -24,6 +25,71 @@ typedef struct {
 static BoardTab saved[MAX_BOARD_TABS];
 static int order[MAX_BOARD_TABS], current, count = 1;
 static unsigned revision;
+
+/* Recovery is opt-in. Match only endpoints which are still bookmarked.
+ * A local data file must never be able to introduce a new dial target.
+ * The startup snapshot remains available while restored calls replace it. */
+static char previous[MAX_BOARD_TABS][272];
+static int previous_count;
+
+static int saved_address(int i, char *out, size_t size) {
+  return snprintf(out, size, "%s\t%d", cfg_bookmark_host[i], cfg_bookmark_port[i]);
+}
+
+void tabs_recovery_init(void) {
+  char path[640], line[280];
+  previous_count = 0;
+  if (!cfg_signal_profile || !cfg_recovery) return;
+  FILE *f = cfg_private_read(cfg_user_path(path, sizeof path, "last-tabs"));
+  if (!f) return;
+  if (fgets(line, sizeof line, f) && !strcmp(line, "CGTERM-TABS-1\n")) {
+    while (previous_count < MAX_BOARD_TABS && fgets(line, sizeof line, f)) {
+      size_t len = strcspn(line, "\n");
+      if (len >= sizeof previous[0] || line[len] != '\n') break;
+      line[len] = 0;
+      memcpy(previous[previous_count++], line, len + 1);
+    }
+  }
+  fclose(f);
+}
+
+int tabs_previous(int *ids) {
+  int matches = 0;
+  char entry[272];
+  if (!cfg_recovery) return 0;
+  for (int j = 0; j < previous_count; ++j) {
+    for (int i = 0; i < cfg_numbookmarks; ++i) {
+      if (saved_address(i, entry, sizeof entry) > 0 && !strcmp(previous[j], entry)) {
+        ids[matches++] = i;
+        break;
+      }
+    }
+  }
+  return matches;
+}
+
+int tabs_checkpoint(void) {
+  char path[640], data[MAX_BOARD_TABS * 272];
+  size_t used = 0;
+  if (!cfg_signal_profile || !cfg_userdir) return 1;
+  cfg_user_path(path, sizeof path, "last-tabs");
+  if (!cfg_recovery) {
+    previous_count = 0;
+    return !remove(path) || errno == ENOENT;
+  }
+  for (int i = 0; i < count; ++i) {
+    const BoardTab *b = &saved[order[i]];
+    const char *host = i == current ? cfg_host : b->host;
+    if (!host || (i == current && !net_connected())) continue;
+    int index = cfg_find_bookmark(host, i == current ? (int)cfg_port : b->port);
+    if (index < 0) continue;
+    int n = saved_address(index, data + used, sizeof data - used);
+    if (n <= 0 || (size_t)n >= sizeof data - used) return 0;
+    used += n;
+    data[used++] = '\n';
+  }
+  return cfg_replace_binary(path, "CGTERM-TABS-1\n", data, used);
+}
 
 int tabs_count(void) { return count; }
 int tabs_current(void) { return current; }
@@ -189,6 +255,7 @@ void tabs_disconnect(void) {
   end_input(1);
   net_hangup();
   if (count > 1) tabs_activate(current ? current - 1 : 1);
+  if (cfg_recovery) tabs_checkpoint();
 }
 
 void tabs_address(int index, char *out, int size) {
@@ -206,6 +273,7 @@ void tabs_move(int from, int to) {
   for (int i = 0; i < count; ++i)
     if (order[i] == active) current = i;
   ++revision;
+  if (cfg_recovery) tabs_checkpoint();
   gfx_status_refresh();
 }
 
@@ -219,6 +287,7 @@ void tabs_close(int index) {
   net_close_tab(order[index]);
   for (int i = index; i < count - 1; ++i) order[i] = order[i + 1];
   if (current > index) --current;
+  if (cfg_recovery) tabs_checkpoint();
   --count;
   ++revision;
   gfx_status_refresh();
