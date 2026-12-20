@@ -116,9 +116,10 @@ static int tool_group(int item) {
 }
 enum { NEW_IMAGE, BROWSE_DISKS, UNMOUNT, LOAD_SEQ, POST_SEQ, SAVE_SEQ, CHECK_LINK, FILECOUNT };
 static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_u, SDLK_l, SDLK_p, SDLK_s, SDLK_c};
-static const SDLKey tool_keys[TOOLCOUNT] = {
-    SDLK_d, SDLK_t, SDLK_r, SDLK_UNKNOWN, SDLK_x,       SDLK_i,        SDLK_k,       SDLK_m, SDLK_c,
-    SDLK_v, SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_b, SDLK_w,       SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
+static const SDLKey tool_keys[TOOLCOUNT] = {SDLK_d, SDLK_t,       SDLK_r,        SDLK_UNKNOWN, SDLK_x,
+                                            SDLK_i, SDLK_k,       SDLK_m,        SDLK_c,       SDLK_v,
+                                            SDLK_a, SDLK_UNKNOWN, SDLK_UNKNOWN,  SDLK_UNKNOWN, SDLK_b,
+                                            SDLK_w, SDLK_UNKNOWN, SDLK_QUESTION, SDLK_UNKNOWN, SDLK_q};
 static const int top_tabs[] = {DIRECTORY, SESSION, FILES, SETTINGS};
 enum { TOP_TABS = sizeof top_tabs / sizeof top_tabs[0] };
 enum { ALL_BOARDS, FAVORITES, FIRST_PLATFORM, CALLS = 6, FILTER_COUNT };
@@ -1201,7 +1202,8 @@ static void gallery_cards(void) {
       draw_thumbnail(x + 4, y + 4, 284, 154, image);
     } else {
       unsigned seed = 0;
-      for (const char *p = d.host; *p; ++p) seed = seed * 31 + (unsigned char)*p;
+      for (const char *p = d.host; *p; ++p)
+        seed = seed * 31 + (unsigned char)*p;
       gallery_art(x + 4, y + 4, seed ^ (unsigned)d.port);
     }
     computer_icon(x + 12, y + 172, profiles[d.mode].platform);
@@ -1261,8 +1263,10 @@ static void directory(void) {
       int hot = target(end + 6, search_y - 1, 42, 40, GALLERY_TOGGLE);
       rect(end + 8, search_y, 40, 38, 4, hot ? SUBTLE : PANEL);
       if (gallery()) {
-        for (int j = 0; j < 3; j++) rect(end + 18, search_y + 11 + 7*j, 20, 2, 0, ACCENT);
-      } else icon(end + 18, search_y + 9, BOARDS, hot ? INK : MINT);
+        for (int j = 0; j < 3; j++)
+          rect(end + 18, search_y + 11 + 7 * j, 20, 2, 0, ACCENT);
+      } else
+        icon(end + 18, search_y + 9, BOARDS, hot ? INK : MINT);
     }
     const char *field = quick ? address : query;
     const char *hint =
@@ -1370,8 +1374,8 @@ static void directory(void) {
   card(board_at(selected));
 }
 
-static const char *const themes[SIGNAL_THEME_COUNT] = {
-    "Signal", "C64 Blue", "Workbench", "Amber CRT", "Green Phosphor"};
+static const char *const themes[SIGNAL_THEME_COUNT] = {"Signal", "C64 Blue", "Workbench", "Amber CRT",
+                                                       "Green Phosphor"};
 static const char *pref_name(int i) {
   switch (i) {
   case BACKUP_LIBRARY:
@@ -1920,13 +1924,15 @@ static void player_strip(int compact, RadioInfo r) {
                    : "BBS RADIO   /   ",
            station->host);
   if (*signal_track())
-    snprintf(source, sizeof source, "%s", T("LOCAL   /   TRACKER", "LOKALT   /   MODUL", "LOKAL   /   MODUL"));
+    snprintf(source, sizeof source, "%s",
+             T("LOCAL   /   TRACKER", "LOKALT   /   MODUL", "LOKAL   /   MODUL"));
   label(left, y - (compact ? 9 : 11), source, compact ? 12 : 14, CODE, error ? RED : ACCENT,
         a.meter - left - 5);
-  const char *song = *signal_track() ? signal_track() : error      ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
-                     : !live    ? T("Buffering...", "Buffrar...", "Puffern...")
-                     : *r.title ? r.title
-                                : station->name;
+  const char *song = *signal_track() ? signal_track()
+                     : error         ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
+                     : !live         ? T("Buffering...", "Buffrar...", "Puffern...")
+                     : *r.title      ? r.title
+                                     : station->name;
   label(left, y + (compact ? 8 : 11), song, compact ? 14 : 16, BOLD, INK, a.meter - left - 7);
   draw_spectrum(a.meter, compact ? 4 : 10, a.speaker - a.meter - 15, compact ? 32 : 44);
   icon(a.speaker, y - 10, r.volume ? SPEAKER : MUTED, r.volume ? MINT : RED);
@@ -1993,7 +1999,8 @@ void orbit_radio_tick(void) {
     if (!net_connected() || kbd_focus != FOCUS_TERM || login_active() || macro_play ||
         clipboard_paste_pending() || !gfx_status_enabled())
       replay_stop(now);
-    else replay_sample(now);
+    else
+      replay_sample(now);
     if (!replay_active()) gfx_status_refresh();
   }
   static int visible;
@@ -2786,8 +2793,9 @@ static void change_setting(int delta) {
   case RECOVER_TABS:
     cfg_recovery ^= 1;
     save("tabrecovery", cfg_recovery ? "1" : "0");
-    if (!tabs_checkpoint()) notice = T("Could not update saved tabs.", "Kunde inte spara flikar.",
-                                       "Tabs konnten nicht gespeichert werden.");
+    if (!tabs_checkpoint())
+      notice = T("Could not update saved tabs.", "Kunde inte spara flikar.",
+                 "Tabs konnten nicht gespeichert werden.");
     break;
   case DESKTOP_THEME:
     cfg_theme = (cfg_theme + delta + SIGNAL_THEME_COUNT) % SIGNAL_THEME_COUNT;
@@ -3032,11 +3040,16 @@ static int choose_command(void) {
                           T("Add board", "Ny BBS", "Neues Board")};
   for (int view = DIRECTORY; view <= SETTINGS; ++view) {
     if (view == HISTORY) continue;
-    int n = view == DIRECTORY ? 3 : view == FILES ? FILECOUNT : view == SESSION ? TOOLCOUNT : PREFERENCES;
+    int n = view == DIRECTORY ? 3
+            : view == FILES   ? FILECOUNT
+            : view == SESSION ? TOOLCOUNT
+                              : PREFERENCES;
     for (int i = 0; i < n; ++i) {
       if (view == SESSION && i == QUIT_APP) continue;
-      const char *text = view == DIRECTORY ? boards[i] : view == SESSION ? tool_name(i) :
-                         view == FILES ? file_name(i) : pref_name(i);
+      const char *text = view == DIRECTORY ? boards[i]
+                         : view == SESSION ? tool_name(i)
+                         : view == FILES   ? file_name(i)
+                                           : pref_name(i);
       snprintf(names[count], sizeof names[count], "%-15s  %s", tab_name(view), text);
       labels[count] = names[count];
       views[count] = view;
@@ -3044,14 +3057,18 @@ static int choose_command(void) {
     }
   }
   int id = signal_choose(T("Commands", "Kommandon", "Befehle"),
-      T("Type to filter. Use the arrow keys to select.", "Skriv för att söka. Välj med pilarna.",
-        "Filtern und mit Pfeiltasten auswählen."), labels, count, T("Open", "Öppna", "Öffnen"));
+                         T("Type to filter. Use the arrow keys to select.",
+                           "Skriv för att söka. Välj med pilarna.",
+                           "Filtern und mit Pfeiltasten auswählen."),
+                         labels, count, T("Open", "Öppna", "Öffnen"));
   if (id < 0) return -1;
   int row = rows[id];
   switch_tab(views[id]);
   if (tab < SESSION) {
-    if (row == 2) manage_board(1, 0);
-    else if (gallery() != row) toggle_gallery();
+    if (row == 2)
+      manage_board(1, 0);
+    else if (gallery() != row)
+      toggle_gallery();
     return 0;
   }
   select_row(row);
@@ -3064,7 +3081,8 @@ static Board restore_board(void) {
   const char *names[MAX_BOARD_TABS];
   int n = tabs_previous(ids);
   if (!n) {
-    notice = cfg_recovery ? T("No saved tabs from last time.", "Inga sparade flikar.", "Keine gespeicherten Tabs.")
+    notice = cfg_recovery ? T("No saved tabs from last time.", "Inga sparade flikar.",
+                              "Keine gespeicherten Tabs.")
                           : T("Enable Remember open tabs under Settings > Devices.",
                               "Aktivera Kom ihåg flikar under Inställningar > Enheter.",
                               "Offene Tabs merken unter Einstellungen > Geräte aktivieren.");
@@ -3072,16 +3090,18 @@ static Board restore_board(void) {
   }
   for (int j = 0; j < n; ++j) {
     int i = ids[j];
-    snprintf(descriptions[j], sizeof descriptions[j], "%s  /  %s:%d",
-             cfg_bookmark_alias[i], cfg_bookmark_host[i], cfg_bookmark_port[i]);
+    snprintf(descriptions[j], sizeof descriptions[j], "%s  /  %s:%d", cfg_bookmark_alias[i],
+             cfg_bookmark_host[i], cfg_bookmark_port[i]);
     names[j] = descriptions[j];
   }
-  int j = signal_choose(tool_name(LAST_TABS), T("Connect without auto-login.", "Anslut utan automatisk inloggning.",
-      "Ohne Auto-Login verbinden."), names, n, T("Connect", "Anslut", "Verbinden"));
+  int j = signal_choose(tool_name(LAST_TABS),
+                        T("Connect without auto-login.", "Anslut utan automatisk inloggning.",
+                          "Ohne Auto-Login verbinden."),
+                        names, n, T("Connect", "Anslut", "Verbinden"));
   if (j < 0) return (Board){0};
   int i = ids[j];
-  return (Board){cfg_bookmark_alias[i], cfg_bookmark_host[i], NULL, cfg_bookmark_port[i],
-                 cfg_bookmark_termmode[i], -1};
+  return (Board){cfg_bookmark_alias[i], cfg_bookmark_host[i],     NULL,
+                 cfg_bookmark_port[i],  cfg_bookmark_termmode[i], -1};
 }
 
 void orbit_show(void) {
@@ -3293,7 +3313,10 @@ void orbit_show(void) {
       commands = 0;
       hovering = last_row = -1;
       if (picked < 0 && from_terminal) break;
-      if (picked <= 0) { draw(); continue; }
+      if (picked <= 0) {
+        draw();
+        continue;
+      }
       memset(&sym, 0, sizeof sym);
       sym.sym = SDLK_RETURN;
     }
@@ -3511,10 +3534,13 @@ void orbit_show(void) {
         } else if (selected == TRANSFER_HISTORY) {
           const char *entries[32];
           int n = xfer_recent(entries);
-          if (!n) notice = T("No transfers yet.", "Inga överföringar än.", "Noch keine Transfers.");
-          else signal_choose(tool_name(TRANSFER_HISTORY),
-                   T("Last 32 transfers this session", "De senaste 32 överföringarna", "Letzte 32 Transfers"),
-                   entries, n, T("Close", "Stäng", "Schließen"));
+          if (!n)
+            notice = T("No transfers yet.", "Inga överföringar än.", "Noch keine Transfers.");
+          else
+            signal_choose(tool_name(TRANSFER_HISTORY),
+                          T("Last 32 transfers this session", "De senaste 32 överföringarna",
+                            "Letzte 32 Transfers"),
+                          entries, n, T("Close", "Stäng", "Schließen"));
         } else if (selected == TEST) {
           testing = !testing;
           probe[0] = 0;

@@ -79,11 +79,11 @@ static void member_checks(int argc, char **argv) {
   }
   assert(!di_free_image(di));
   char second[512], exported[512];
-  snprintf(second,sizeof second,"%s/ZZ.d81",folder);
-  snprintf(exported,sizeof exported,"%s/ZZ-copy.d81",folder);
-  di = di_create_image(second,819200);
+  snprintf(second, sizeof second, "%s/ZZ.d81", folder);
+  snprintf(exported, sizeof exported, "%s/ZZ-copy.d81", folder);
+  di = di_create_image(second, 819200);
   di_rawname_from_name(raw, "TARGET");
-  assert(di && !di_format(di,raw,(unsigned char *)"NS") && !di_free_image(di));
+  assert(di && !di_format(di, raw, (unsigned char *)"NS") && !di_free_image(di));
   snprintf(cfg_dldir, 256, "%s", folder);
   key(SDLK_F7, 0);
   key(SDLK_b, 'b');
@@ -136,43 +136,45 @@ static void member_checks(int argc, char **argv) {
   assert(signal_menu_event(&ev));
   assert(fsel->current == 3 && kbd_focus == FOCUS_SELECTDIR);
   ev.key.keysym.sym = SDLK_F6;
-  key(SDLK_RETURN,13);
-  key(SDLK_SPACE,32);
-  key(SDLK_ESCAPE,0);
-  assert(signal_menu_event(&ev) && access(exported,F_OK));
-  key(SDLK_RETURN,13);
-  key(SDLK_SPACE,32);
-  key(SDLK_SPACE,32); /* duplicate must not destroy the first addition */
-  key(SDLK_RETURN,13);
+  key(SDLK_RETURN, 13);
+  key(SDLK_SPACE, 32);
+  key(SDLK_ESCAPE, 0);
+  assert(signal_menu_event(&ev) && access(exported, F_OK));
+  key(SDLK_RETURN, 13);
+  key(SDLK_SPACE, 32);
+  key(SDLK_SPACE, 32); /* duplicate must not destroy the first addition */
+  key(SDLK_RETURN, 13);
   assert(signal_menu_event(&ev) && fsel->current == 3);
-  di_rawname_from_name(raw,"RUN ME");
+  di_rawname_from_name(raw, "RUN ME");
   di = di_load_image(second);
-  assert(di && di_entry_info(di,raw,NULL,NULL,NULL,NULL) == 62 && !di_free_image(di));
+  assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62 && !di_free_image(di));
   di = di_load_image(exported);
-  assert(di && !di_entry_info(di,raw,NULL,NULL,NULL,NULL));
-  ImageFile *verify = di_open_exact(di,raw);
+  assert(di && !di_entry_info(di, raw, NULL, NULL, NULL, NULL));
+  ImageFile *verify = di_open_exact(di, raw);
   unsigned char buffer[32];
-  assert(verify && di_read(verify,buffer,sizeof buffer) == sizeof seq && !memcmp(buffer,seq,sizeof seq));
+  assert(verify && di_read(verify, buffer, sizeof buffer) == sizeof seq &&
+         !memcmp(buffer, seq, sizeof seq));
   assert(!di_close(verify) && !di_free_image(di));
   di = di_working_copy(second);
-  assert(di && !di_export_new(di,exported) && !di_free_image(di));
+  assert(di && !di_export_new(di, exported) && !di_free_image(di));
   puts("Disk Studio: cancel, copy D64 to D81, duplicate and output collision passed");
   char player[512], tune[512];
-  snprintf(player,sizeof player,"%s/vsid",folder);
-  assert(!link(script,player));
-  snprintf(tune,sizeof tune,"%s/Local tune.sid",folder);
-  fp = fopen(tune,"wb");
-  assert(fp && fputs("PSID",fp)>=0 && !fclose(fp));
-  assert(!vice_start_sid(folder,"../bad.sid") && vice_start_sid(folder,"Local tune.sid"));
-  snprintf(log,sizeof log,"%s/vsid.args",folder);
-  for (int i=0; i<150 && access(log,F_OK); ++i) SDL_Delay(10);
+  snprintf(player, sizeof player, "%s/vsid", folder);
+  assert(!link(script, player));
+  snprintf(tune, sizeof tune, "%s/Local tune.sid", folder);
+  fp = fopen(tune, "wb");
+  assert(fp && fputs("PSID", fp) >= 0 && !fclose(fp));
+  assert(!vice_start_sid(folder, "../bad.sid") && vice_start_sid(folder, "Local tune.sid"));
+  snprintf(log, sizeof log, "%s/vsid.args", folder);
+  for (int i = 0; i < 150 && access(log, F_OK); ++i)
+    SDL_Delay(10);
   SDL_Delay(20);
   vice_poll();
-  fp = fopen(log,"rb");
-  assert(fp && fgets(actual,sizeof actual,fp));
+  fp = fopen(log, "rb");
+  assert(fp && fgets(actual, sizeof actual, fp));
   fclose(fp);
-  snprintf(expected,sizeof expected,"%s\n",tune);
-  assert(!strcmp(expected,actual));
+  snprintf(expected, sizeof expected, "%s\n", tune);
+  assert(!strcmp(expected, actual));
   cfg_vice[0] = 0;
   SDL_keysym escape = {.sym = SDLK_ESCAPE};
   ui_selectdirkey(&escape);
@@ -613,14 +615,14 @@ static void test_tabs(int first_peer, int argc, char **argv) {
           }
           assert(got == 'A' + i);
         }
-        net_send('0'+i);
-        assert(recv(peers[i], data, 1, 0) == 1 && data[0] == '0'+i);
+        net_send('0' + i);
+        assert(recv(peers[i], data, 1, 0) == 1 && data[0] == '0' + i);
         assert(tabs_count() == 4 && net_connected());
       }
       rounds++;
       if (rounds == 1 || !(rounds % 60)) {
-        printf("Soak: %u s, %u tabs checked, %u bytes verified\n",
-               (SDL_GetTicks()-start)/1000, rounds*4, rounds*512);
+        printf("Soak: %u s, %u tabs checked, %u bytes verified\n", (SDL_GetTicks() - start) / 1000,
+               rounds * 4, rounds * 512);
         fflush(stdout);
       }
       next += 1000;
@@ -629,8 +631,8 @@ static void test_tabs(int first_peer, int argc, char **argv) {
         tabs_idle();
         drain_window_events();
       }
-      if ((Sint32)(SDL_GetTicks()-next) > 2000) next = SDL_GetTicks();
-    } while (SDL_GetTicks()-start < (Uint32)seconds * 1000);
+      if ((Sint32)(SDL_GetTicks() - next) > 2000) next = SDL_GetTicks();
+    } while (SDL_GetTicks() - start < (Uint32)seconds * 1000);
     assert(tabs_activate(3));
     puts("Soak complete");
   }
@@ -851,15 +853,16 @@ int main(int argc, char **argv) {
     Board d = board_at(0);
     assert(d.index == 0);
     modified(SDLK_g, KMOD_CTRL);
-    key(SDLK_RIGHT,0);
-    key(SDLK_F12,0);
+    key(SDLK_RIGHT, 0);
+    key(SDLK_F12, 0);
     orbit_show();
-    assert(gallery() && selected == 1 && draw() && hit(380,225) == ROW_ID + 1);
+    assert(gallery() && selected == 1 && draw() && hit(380, 225) == ROW_ID + 1);
     modified(SDLK_g, KMOD_META);
     modified(SDLK_k, KMOD_META);
-    for (const char *p = "theme"; *p; ++p) key(*p,*p);
-    key(SDLK_RETURN,13);
-    key(SDLK_F12,0);
+    for (const char *p = "theme"; *p; ++p)
+      key(*p, *p);
+    key(SDLK_RETURN, 13);
+    key(SDLK_F12, 0);
     orbit_show();
     assert(tab == SETTINGS && selected == DESKTOP_THEME && cfg_theme == 0 && !cfg_gallery);
     for (int i = 1; i <= SIGNAL_THEME_COUNT; ++i) {
@@ -1583,13 +1586,15 @@ int main(int argc, char **argv) {
   {
     const char *entries[32];
     cfg_transferlog = 0;
-    for (int i=0; i<36; i++) xfer_log_result("send", "/private/folder/a\nname.prg", i, 1000, "ok");
-    assert(xfer_recent(entries)==32 && strstr(entries[0], "35 B") && strstr(entries[0], "a name.prg") &&
-           !strstr(entries[0], "private") && !strchr(entries[0], '\n'));
+    for (int i = 0; i < 36; i++)
+      xfer_log_result("send", "/private/folder/a\nname.prg", i, 1000, "ok");
+    assert(xfer_recent(entries) == 32 && strstr(entries[0], "35 B") &&
+           strstr(entries[0], "a name.prg") && !strstr(entries[0], "private") &&
+           !strchr(entries[0], '\n'));
   }
   {
     char module[1024];
-    path_build_asset(module,sizeof module,"cgterm.xm");
+    path_build_asset(module, sizeof module, "cgterm.xm");
     assert(music_init_terminal(64));
     assert(!music_play_local("/no/such/module.mod"));
     assert(music_play_local(module) && music_is_playing());
@@ -1613,17 +1618,17 @@ int main(int argc, char **argv) {
     image.rgb[3][51][0] = 201;
     replay_record(&image, start + 240);
     replay_stop(start + 350);
-    assert(replay_length()==350 && !replay_active());
+    assert(replay_length() == 350 && !replay_active());
     assert(!replay_frame(119)->rgb[197][318][2]);
-    assert(replay_frame(120)->rgb[197][318][2]==77 && !replay_frame(239)->rgb[3][51][0]);
-    assert(!memcmp(replay_frame(350),&image,sizeof image));
+    assert(replay_frame(120)->rgb[197][318][2] == 77 && !replay_frame(239)->rgb[3][51][0]);
+    assert(!memcmp(replay_frame(350), &image, sizeof image));
     assert(!replay_frame(32)->rgb[197][318][2]);
     replay_clear();
     assert(!replay_frame(0) && !replay_length());
     replay_start(0);
-    replay_record(&image,1);
-    replay_record(&image,181000);
-    assert(!replay_active() && replay_length()==180000);
+    replay_record(&image, 1);
+    replay_record(&image, 181000);
+    assert(!replay_active() && replay_length() == 180000);
     replay_clear();
     puts("Signal: replay timing, rollover, reverse seek, time limit and clear passed");
   }
