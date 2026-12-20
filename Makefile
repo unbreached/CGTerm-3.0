@@ -346,6 +346,10 @@ dist-src:
 	git archive --format=tar.gz --prefix=CGTerm-3.0/ -o dist/CGTerm-3.0-source.tar.gz HEAD
 	@echo "[+] dist/CGTerm-3.0-source.tar.gz"
 
+.PHONY: signal-dist
+signal-dist:
+	python3 scripts/prepare-signal-dist.py
+
 checksums:
 	cd dist && shasum -a 256 CGTerm-3.0-*.zip CGTerm-3.0-*.tar.gz > SHA256SUMS && cat SHA256SUMS
 

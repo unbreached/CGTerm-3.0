@@ -47,4 +47,6 @@ The two soak commands run the same check for two minutes and one day respectivel
 - Run `bash scripts/package-linux-extras.sh appimage` or `bash scripts/package-linux-extras.sh flatpak`. Set `ARCH` to amd64 or arm64 for a cross-package. The AppImage script checks the pinned [Type 2 runtime](https://github.com/AppImage/type2-runtime) and license before assembly. The Flatpak export needs a host that allows normal sandboxed icon validation. The app requests X11, shared memory, audio, network access, the Secret Service, Downloads and a persistent profile. See [Flatpak manifest guidance](https://docs.flatpak.org/en/latest/manifests.html).
 - For a local Flatpak test, install the matching runtime, then run `flatpak install --user ./CGTerm-Signal-aarch64.flatpak` or choose the x86_64 file. Start with `flatpak run se.cgterm.Signal`.
 
-Use the [issue form](../.github/ISSUE_TEMPLATE/signal-beta.yml) for public feedback after publication. Remove account data from screenshots. Keep session logs, screen recordings and backup files private.
+After packaging, run `make signal-dist` in the Git checkout to prepare the source archive, website kit and SHA-256 manifest. The command packages committed sources and hashes the desktop files in dist. Use a fresh build directory for each candidate.
+
+Use the [Signal issue form](https://github.com/unbreached/CGTerm-3.0/issues/new?template=signal-beta.yml) for public feedback once this branch is published. Remove account data from screenshots. Keep session logs, screen recordings and backup files private.
