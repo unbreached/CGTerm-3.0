@@ -29,6 +29,7 @@
 #include "keyboard.h"
 #include "ui.h"
 #include "diskimage.h"
+#include "disk_studio.h"
 #include "dir.h"
 #include "fileselector.h"
 
@@ -73,7 +74,18 @@ typedef struct {
   int active, x, y;
 } StudioDrag;
 
-enum { STUDIO_DROP = 80, STUDIO_CANCEL, STUDIO_COPY };
+enum {
+  STUDIO_LEFT = 40,
+  STUDIO_RIGHT = 50,
+  STUDIO_PARENT = 60,
+  STUDIO_WHEEL = 62,
+  STUDIO_DROP = 80,
+  STUDIO_CANCEL,
+  STUDIO_COPY,
+  STUDIO_SWAP,
+  STUDIO_UNDO,
+  STUDIO_QUIT
+};
 static int studio_target(int x, int y) { return x >= 480 && x < 900 && y >= 84 && y < 514; }
 
 static int form_event_with_drag(SDL_keysym *key, int animate, StudioDrag *drag) {
@@ -123,7 +135,7 @@ static int form_event_with_drag(SDL_keysym *key, int animate, StudioDrag *drag) 
     }
     if (ev.type == SDL_QUIT) {
       SDL_PushEvent(&ev);
-      return GO_BACK;
+      return drag ? STUDIO_QUIT : GO_BACK;
     }
     if (ev.type == SDL_VIDEORESIZE) {
       gfx_handle_resize(ev.resize.w, ev.resize.h);
@@ -138,6 +150,7 @@ static int form_event_with_drag(SDL_keysym *key, int animate, StudioDrag *drag) 
     }
     if (ev.type == SDL_MOUSEBUTTONDOWN && (ev.button.button == 4 || ev.button.button == 5)) {
       key->sym = ev.button.button == 4 ? SDLK_UP : SDLK_DOWN;
+      if (drag) return STUDIO_WHEEL + (ev.button.x * 960 / s->w >= 480);
       return 0;
     }
     int move = ev.type == SDL_MOUSEMOTION;
@@ -149,7 +162,7 @@ static int form_event_with_drag(SDL_keysym *key, int animate, StudioDrag *drag) 
       Area a = areas[i];
       if (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) id = a.id;
     }
-    if (drag && !move && id >= FIRST && id < FIRST + 8) *drag = (StudioDrag){1, x, y};
+    if (drag && !move && id >= FIRST && id < FIRST + STUDIO_ROWS) *drag = (StudioDrag){1, x, y};
     if (move && hover == id) continue;
     hover = id;
     return move ? 0 : id;
@@ -938,23 +951,6 @@ static Dir *music_listing(const char *path) {
   return list;
 }
 
-/* Literal directory entries may themselves start with ~ or brackets. */
-static int music_subfolder(char next[256], const char *entry) {
-#ifdef WINDOWS
-  if (strlen(entry) == 5 && entry[0] == '[' && entry[2] == ':' && entry[4] == ']')
-    return cfg_change_dir(next, entry);
-  const char sep = '\\';
-#else
-  const char sep = '/';
-#endif
-  size_t base = strlen(next), len = strlen(entry);
-  int join = base && next[base - 1] != sep;
-  if (base + join + len >= 256) return 0;
-  if (join) next[base++] = sep;
-  memcpy(next + base, entry, len + 1);
-  return 1;
-}
-
 static int choose_music(void) {
   static char folder[256];
   Dir *list = music_listing(folder);
@@ -998,7 +994,7 @@ static int choose_music(void) {
       if (pick == UP)
         valid = cfg_change_dir(next, "..");
       else if (pick >= folders)
-        valid = music_subfolder(next, names[pick]);
+        valid = fs_subfolder(next, names[pick]);
       else {
         const char *target = pick == HOME_DIR ? cfg_homedir : cfg_dldir;
         valid = target && strlen(target) < sizeof next;
@@ -1891,28 +1887,6 @@ static const char *file_leaf(const char *path) {
   return leaf;
 }
 
-static int studio_source(const DirEntry *e) {
-  return e && e->name && !e->pseudo && e->closed && e->track && e->size &&
-         (e->type == T_PRG || e->type == T_SEQ || e->type == T_USR);
-}
-
-static void studio_rows(Dir *dir, int x, int row, int first, int source) {
-  int index = 0, visible = 0;
-  for (DirEntry *e = dir->firstentry; e && visible < 8; e = e->next) {
-    if (source ? !studio_source(e) : e->pseudo) continue;
-    if (index++ < first) continue;
-    int y = 172 + visible++ * 40, active = row == index - 1;
-    int hot = source && area(FIRST + visible - 1, x, y, 381, 40);
-    if (active || hot) rect(x, y, 381, 37, 3, active ? SELECTED : SUBTLE);
-    if (active) rect(x, y, 3, 37, 0, ACCENT);
-    char file[64], size[48];
-    fs_petscii_name_to_display(e->name ? e->name : "", file, sizeof file);
-    snprintf(size, sizeof size, "%s  %u", dir_type[e->type & 7], e->size);
-    label(x + 12, y + 19, file, 15, CODE, active ? ACCENT : INK, 251);
-    right(x + 369, y + 19, size, 14, MONO, SOFT);
-  }
-}
-
 static void studio_pointer_label(StudioDrag drag, const DirEntry *entry) {
   int x = drag.x + 12, y = drag.y + 16;
   if (x + 211 > 948) x = drag.x - 223;
@@ -1925,177 +1899,387 @@ static void studio_pointer_label(StudioDrag drag, const DirEntry *entry) {
   label(x + 39, y + 18, file, 15, CODE, INK, 165);
 }
 
-static void disk_studio(void) {
-  if (!fsel || !fsel->dir || fsel->dir->blocksfree < 0) return;
-  const char *leaf = file_leaf(fsel->path);
-  char folder[256], target[640], output[680];
-  int prefix = (int)(leaf - fsel->path);
-  if (prefix < 1 || prefix >= (int)sizeof folder) return;
-  snprintf(folder, sizeof folder, "%.*s", prefix, fsel->path);
-  Dir *list = dir_read_browser(folder);
-  if (!list) return;
-  int capacity = list->numentries;
-  const char **names = capacity > 0 && capacity <= 1000000 ? calloc(capacity, sizeof *names) : NULL;
-  int count = 0;
-  /* The browser also marks mountable images as T_DIR. Check the actual
-   * file type on selection before reading a destination. */
-  for (DirEntry *e = list->firstentry; names && e && count < capacity; e = e->next) {
-    if (e->pseudo || !e->name || !strcmp(e->name, leaf)) continue;
-    const char *suffix = strrchr(e->name, '.');
-    if (suffix && (!SDL_strcasecmp(suffix, ".d64") || !SDL_strcasecmp(suffix, ".d71") ||
-                   !SDL_strcasecmp(suffix, ".d81")))
-      names[count++] = e->name;
+static int studio_available(FileSelector *fs) {
+  return fs && fs->dir && select_mode != SEL_MULTIFILE &&
+         (fs->dir->blocksfree >= 0 || (select_mode == SEL_DIR && fs->images_first));
+}
+
+static int studio_parent(DiskStudio *s, int side) {
+  StudioPane *p = &s->pane[side];
+  char folder[256];
+  strcpy(folder, p->folder);
+  if (!p->disk && !cfg_change_dir(folder, "..")) return 0;
+  return studio_folder(s, side, folder);
+}
+
+static int studio_enter(DiskStudio *s, int side) {
+  StudioPane *p = &s->pane[side];
+  if (!p->count || p->disk) return 0;
+  DirEntry *e = p->rows[p->selected];
+  if (e->pseudo)
+    return !strcmp(e->name, FS_HOME_ENTRY) ? studio_folder(s, side, cfg_homedir)
+                                           : studio_parent(s, side);
+  if (studio_format(e->name)) return studio_image(s, side, p->folder, e->name);
+  char folder[256];
+  strcpy(folder, p->folder);
+  return fs_subfolder(folder, e->name) && studio_folder(s, side, folder);
+}
+
+/* Never lend the transfer selector to a pane. Esc restores the original
+ * directory, scroll position and selected file even after browsing elsewhere. */
+static int studio_begin(DiskStudio *s, FileSelector *fs) {
+  char folder[256];
+  strcpy(folder, fs->path);
+  DirEntry *entry = selected_media(fs);
+  const char *image = NULL;
+  int inside_image = fs->dir->blocksfree >= 0;
+  if (inside_image) {
+    image = file_leaf(fs->path);
+    if (image == fs->path)
+      strcpy(folder, ".");
+    else if (!cfg_change_dir(folder, ".."))
+      return 0;
+  } else if (entry && studio_format(entry->name))
+    image = entry->name;
+
+  if (!image || !studio_image(s, 0, folder, image)) {
+    if (!studio_folder(s, 0, folder)) return 0;
+  } else if (inside_image && entry) {
+    StudioPane *p = &s->pane[0];
+    for (int i = 0; i < p->count; i++)
+      if (p->rows[i]->track == entry->track && p->rows[i]->sector == entry->sector) p->selected = i;
   }
-  if (!count) {
-    free(names);
-    dir_free(list);
-    menu_draw_message_timed(T("Add a second D64, D71 or D81 in this folder.",
-                              "Lägg en till D64, D71 eller D81 i samma mapp.",
-                              "Eine zweite D64, D71 oder D81 im Ordner ablegen."),
-                            1500);
-    goto finish;
+  return studio_folder(s, 1, folder);
+}
+
+static void studio_selection(StudioPane *p) {
+  if (p->selected >= p->count) p->selected = p->count - 1;
+  if (p->selected < 0) p->selected = 0;
+  if (p->selected < p->first) p->first = p->selected;
+  if (p->selected >= p->first + STUDIO_ROWS) p->first = p->selected - STUDIO_ROWS + 1;
+}
+
+static const char *browser_path(const char *path, char abbreviated[280]) {
+  size_t home = cfg_homedir ? strlen(cfg_homedir) : 0;
+  if (home && !strncmp(path, cfg_homedir, home) &&
+      (!path[home] || path[home] == '/' || path[home] == '\\')) {
+    snprintf(abbreviated, 280, "~%s", path + home);
+    return abbreviated;
   }
-  int choice = signal_choose("Disk Studio",
-                             T("Choose a second disk in this folder. Both originals stay unchanged.",
-                               "Välj en annan disk i mappen. Båda originalen sparas.",
-                               "Zweite Diskette im Ordner wählen. Beide Originale bleiben erhalten."),
-                             names, count, T("Open copy", "Öppna kopia", "Kopie öffnen"));
-  if (choice >= 0) {
-    int length = snprintf(target, sizeof target, "%s%s", folder, names[choice]);
-    if (length <= 0 || length >= (int)sizeof target) choice = -1;
+  return path;
+}
+
+static void studio_pane(DiskStudio *s, int side, int focus, int dropping) {
+  StudioPane *p = &s->pane[side];
+  int x = side ? 480 : 60, active = focus == side;
+  Uint32 tint = side ? ACCENT : MINT;
+  studio_selection(p);
+  panel(x, 84, 420, 430, 5, dropping ? ACCENT : active ? tint : EDGE, dropping ? SUBTLE : PANEL);
+  if (active || dropping) rect(x + 2, 84, 416, 3, 0, tint);
+  if (p->disk)
+    disk(x + 17, 100, side ? 1 : 2);
+  else
+    icon(x + 22, 107, FOLDER, PEACH);
+  label(x + 59, 106,
+        side ? T("COPY TO", "KOPIERA TILL", "ZIEL") : T("COPY FROM", "KOPIERA FRÅN", "QUELLE"), 13,
+        CODE, tint, 181);
+  char abbreviated[280];
+  const char *location = p->disk ? p->name : browser_path(p->folder, abbreviated);
+  while (*location && measure(location, 16, BOLD) > 331)
+    location += next_char(location, 0);
+  label(x + 59, 130, location, 16, BOLD, INK, 335);
+  if (!s->additions) {
+    const char *choose = p->disk ? T("Change", "Byt disk", "Wechseln") : T("Up", "Upp", "Hoch");
+    int hot = area(STUDIO_PARENT + side, x + 290, 92, 113, 28);
+    rect(x + 290, 92, 113, 28, 4, hot ? SELECTED : SUBTLE);
+    icon(x + 296, 96, BACK, hot ? INK : tint);
+    label(x + 321, 106, choose, 13, CODE, hot ? INK : tint, 81);
   }
-  free(names);
-  dir_free(list);
-  if (choice < 0) goto finish;
-  struct stat st;
-  DiskImage *disk = !stat(target, &st) && S_ISREG(st.st_mode) ? di_working_copy(target) : NULL;
-  if (!disk) {
-    menu_draw_message_timed(T("Cannot read disk.", "Kan inte läsa disk.", "Diskette nicht lesbar."),
-                            1200);
-    goto finish;
-  }
-  const char *dot = strrchr(target, '.');
-  snprintf(output, sizeof output, "%.*s-copy%s", (int)(dot - target), target, dot);
-  DirEntry *entries[512];
-  int selected = 0, n = 0, additions = 0;
-  for (DirEntry *e = fsel->dir->firstentry; e && n < 512; e = e->next) {
-    if (!studio_source(e)) continue;
-    if (selected_media(fsel) == e) selected = n;
-    entries[n++] = e;
-  }
-  enum { UNDO_DEPTH = 8, UNDO_LAST = 85 };
-  DiskImage *undo[UNDO_DEPTH];
-  int depth = 0, first = 0, added_row = -1;
-  StudioDrag drag = {0};
-  Dir *preview = dir_read_image(disk);
-  const char *status = NULL;
-  while (preview && start_dialog("Disk Studio", 1)) {
-    char info[112];
-    if (selected < first) first = selected;
-    if (selected >= first + 8) first = selected - 7;
-    int dropping = drag.active && studio_target(drag.x, drag.y);
-    if (dropping) panel(480, 84, 420, 430, 5, ACCENT, SUBTLE);
-    label(88, 116, leaf, 17, BOLD, INK, 360);
-    label(494, 116, file_leaf(output), 17, BOLD, MINT, 376);
-    int over = n && area(STUDIO_COPY, 451, 95, 40, 40);
-    if (over) rect(451, 95, 40, 40, 4, SELECTED);
-    icon(461, 105, ARROW, over ? INK : ACCENT);
-    rect(479, 151, 1, 335, 0, EDGE);
-    snprintf(info, sizeof info, "%d / %d", n ? selected + 1 : 0, n);
-    label(89, 147, info, 14, MONO, SOFT, 350);
-    snprintf(info, sizeof info, "+%d    /    %d %s", additions, disk->blocksfree,
+  char line[128];
+  if (p->disk) {
+    snprintf(line, sizeof line, "%d %s", p->disk->blocksfree,
              T("blocks free", "lediga block", "Blöcke frei"));
-    label(494, 147, info, 14, MONO, ACCENT, 350);
-    studio_rows(fsel->dir, 85, selected, first, 1);
-    studio_rows(preview, 494, added_row, added_row >= 8 ? added_row - 7 : 0, 0);
-    if (preview->numentries <= 2)
-      label(511, 271, T("Drop files here", "Släpp filer här", "Dateien hier ablegen"), 16, CODE,
-            dropping ? ACCENT : DIM, 351);
+    if (side && s->additions) {
+      char delta[32];
+      snprintf(delta, sizeof delta, "+%d", s->additions);
+      right(x + 399, 154, delta, 14, CODE, ACCENT);
+    }
+  } else if (p->query[0])
+    snprintf(line, sizeof line, "/ %s_", p->query);
+  else
+    snprintf(line, sizeof line, "%s",
+             T("Type to filter disks and folders", "Skriv för att filtrera diskar och mappar",
+               "Disks und Ordner durch Tippen filtern"));
+  label(x + 20, 154, line, 13, MONO, SOFT, 323);
+  if (!side || !s->additions) {
+    snprintf(line, sizeof line, "%d/%d", p->count ? p->selected + 1 : 0, p->count);
+    right(x + 399, 154, line, 13, MONO, DIM);
+  }
+  rect(x + 16, 168, 388, 1, 0, EDGE);
+  for (int i = 0; i < STUDIO_ROWS && i + p->first < p->count; ++i) {
+    DirEntry *e = p->rows[i + p->first];
+    int y = 172 + i * 40, selected = p->selected == p->first + i;
+    int draggable = !side && p->disk && s->pane[1].disk && studio_source(e);
+    int id = draggable ? FIRST : side ? STUDIO_RIGHT : STUDIO_LEFT;
+    int hot = area(id + i, x + 14, y, 392, 40);
+    if (selected || hot) rect(x + 14, y, 392, 37, 3, selected && active ? SELECTED : SUBTLE);
+    if (selected) rect(x + 14, y, 3, 37, 0, active ? tint : SELECT_EDGE);
+    Uint32 ink = selected && active ? tint : INK;
+    if (p->disk) {
+      char file[64], size[48];
+      fs_petscii_name_to_display(e->name, file, sizeof file);
+      snprintf(size, sizeof size, "%s  %u", dir_type[e->type & 7], e->size);
+      label(x + 27, y + 19, file, 15, CODE, !side && !studio_source(e) ? SOFT : ink, 248);
+      right(x + 395, y + 19, size, 14, MONO, SOFT);
+    } else {
+      int image = studio_format(e->name);
+      const char *name = !e->pseudo ? e->name
+                         : !strcmp(e->name, FS_BACK_ENTRY)
+                             ? T("Parent folder", "Överordnad mapp", "Übergeordneter Ordner")
+                             : T("Home folder", "Hemmapp", "Benutzerordner");
+      if (image)
+        disk(x + 22, y + 3, 1);
+      else
+        icon(x + 27, y + 9, e->pseudo ? BACK : FOLDER, PEACH);
+      label(x + 62, y + 19, name, 15, CODE, ink, 307);
+      icon(x + 377, y + 9, ARROW, selected ? tint : DIM);
+    }
+  }
+  if (!p->count)
+    label(x + 30, 292,
+          !p->disk ? T("No matches", "Inga träffar", "Keine Treffer")
+          : side   ? T("Drop files here", "Släpp filer här", "Dateien hier ablegen")
+                   : T("Empty disk", "Tom disk", "Leere Disk"),
+          16, CODE, tint, 358);
+  if (p->count > STUDIO_ROWS) {
+    int thumb = 320 * STUDIO_ROWS / p->count;
+    if (thumb < 14) thumb = 14;
+    rect(x + 410, 172, 3, 320, 1, EDGE);
+    rect(x + 410, 172 + (320 - thumb) * p->first / (p->count - STUDIO_ROWS), 3, thumb, 1, tint);
+  }
+}
+
+static void studio_saved(FileSelector *fs, const char *folder, const char *path) {
+  if (fs->dir->blocksfree >= 0 || strcmp(fs->path, folder)) return;
+  Dir *updated = fs_listing(fs, fs->path);
+  if (!updated) return;
+  int pos = 0;
+  for (DirEntry *e = updated->firstentry; e; e = e->next, ++pos) {
+    if (!e->name || e->pseudo || strcmp(e->name, file_leaf(path))) continue;
+    dir_free(fs->dir);
+    fs->dir = updated;
+    fs->selectedfile = NULL;
+    fs->numentries = updated->numentries;
+    fs->offset = pos >= fs->filesperpage ? pos - fs->filesperpage + 1 : 0;
+    fs->current = pos - fs->offset;
+    return;
+  }
+  dir_free(updated);
+}
+
+static void disk_studio(void) {
+  DiskStudio s = {0};
+  if (!studio_begin(&s, fsel)) {
+    menu_draw_message_timed(
+        T("Cannot open folder.", "Kan inte läsa mappen.", "Ordner nicht verfügbar."), 1200);
+    goto finish;
+  }
+  int focus = !!s.pane[0].disk;
+  StudioDrag drag = {0};
+  const char *status = NULL;
+  int confirm = 0;
+  char output[544] = "";
+  while (start_dialog("Disk Studio", 1)) {
+    StudioPane *left = &s.pane[0], *right_pane = &s.pane[1];
+    int ready = left->disk && right_pane->disk;
+    int dropping = drag.active && studio_target(drag.x, drag.y);
+    studio_pane(&s, 0, focus, 0);
+    studio_pane(&s, 1, focus, dropping);
+    int can_copy = ready && left->count && studio_source(left->rows[left->selected]);
+    if (ready && !s.additions && !confirm) {
+      int hot = area(STUDIO_SWAP, 602, 31, 218, 38);
+      panel(602, 31, 218, 38, 5, hot ? MINT : EDGE, SUBTLE);
+      label(615, 50, T("F7   Swap sides", "F7   Byt plats", "F7   Seiten tauschen"), 15, CODE,
+            hot ? MINT : INK, 197);
+    } else if (s.additions) {
+      studio_output(&s, output);
+      right(477, 50, T("Save as", "Spara som", "Speichern als"), 14, MONO, SOFT);
+      label(492, 50, file_leaf(output), 15, CODE, ACCENT, 343);
+    }
+    char instruction[160] = "";
+    if (can_copy) {
+      char file[64];
+      fs_petscii_name_to_display(left->rows[left->selected]->name, file, sizeof file);
+      snprintf(instruction, sizeof instruction,
+               T("Drag %s to the right or press Space to copy it.",
+                 "Dra %s åt höger eller tryck mellanslag för att kopiera.",
+                 "%s nach rechts ziehen oder mit Leertaste kopieren."),
+               file);
+    }
     const char *hint =
         dropping ? T("Release to copy", "Släpp för att kopiera", "Zum Kopieren loslassen")
         : drag.active
             ? T("Drag onto the right disk. Esc cancels.", "Dra till höger disk. Esc avbryter.",
                 "Auf die rechte Disk ziehen. Esc bricht ab.")
-        : status ? status
-                 : T("Drag right or press Space to copy. Enter saves a new disk.",
-                     "Dra åt höger eller tryck mellanslag. Enter sparar en ny disk.",
-                     "Nach rechts ziehen oder Leertaste. Enter speichert die Kopie.");
-    buttons(hint, additions ? T("Save copy", "Spara kopia", "Kopie speichern") : NULL, 0);
-    if (depth)
-      button(UNDO_LAST, 313, 246, T("Backspace   Undo", "Backsteg   Ångra", "Rücktaste   Zurück"),
-             SUBTLE);
-    if (drag.active) studio_pointer_label(drag, entries[selected]);
+        : status    ? status
+        : !ready    ? T("Choose a disk on each side. Tab switches panes.",
+                        "Välj en disk på varje sida. Tab byter panel.",
+                        "Je eine Disk wählen. Tab wechselt die Seite.")
+        : !can_copy ? T("Select a closed PRG, SEQ or USR on the left.",
+                        "Välj en stängd PRG, SEQ eller USR till vänster.",
+                        "Geschlossene PRG, SEQ oder USR links wählen.")
+                    : instruction;
+    if (confirm) {
+      used = 0;
+      label(86, 542,
+            T("Discard changes to the new copy?", "Kasta ändringarna i den nya kopian?",
+              "Änderungen an der Kopie verwerfen?"),
+            16, CODE, PEACH, 785);
+      button(GO_BACK, 85, 306,
+             T("Esc   Keep editing", "Esc   Fortsätt redigera", "Esc   Weiter bearbeiten"), SUBTLE);
+      button(REMOVE, 574, 300, T("D   Discard", "D   Kasta ändringar", "D   Verwerfen"), RED);
+      SDL_keysym k;
+      int answer = read_event(&k);
+      if (answer == REMOVE || k.sym == SDLK_d) break;
+      if (answer == GO_BACK) {
+        SDL_Event quit;
+        if (SDL_PeepEvents(&quit, 1, SDL_PEEKEVENT, SDL_QUITMASK) == 1) break;
+        confirm = 0;
+      }
+      continue;
+    }
+    label(85, 542, hint, 15, UI, dropping ? ACCENT : DIM, 795);
+    button(GO_BACK, 66, 182, T("F6   Single view", "F6   Enkel vy", "F6   Einzelansicht"), SUBTLE);
+    if (!ready) {
+      button(SAVE, 599, 294, T("Enter   Open", "Enter   Öppna", "Enter   Öffnen"), ACCENT);
+    } else {
+      if (can_copy)
+        button(STUDIO_COPY, 261, 223,
+               T("Space   Copy  >", "Mellanslag   Kopiera", "Leertaste   Kopieren"),
+               s.additions ? SUBTLE : ACCENT);
+      if (s.depth) button(STUDIO_UNDO, 497, 144, T("Undo", "Ångra", "Zurück"), SUBTLE);
+      if (s.additions)
+        button(SAVE, 654, 239, T("Enter   Save copy", "Enter   Spara kopia", "Enter   Kopie sichern"),
+               ACCENT);
+    }
+    if (drag.active) studio_pointer_label(drag, left->rows[left->selected]);
     SDL_keysym k;
     int id = form_event_with_drag(&k, 0, &drag);
-    if (id == GO_BACK) break;
-    if (id == STUDIO_CANCEL) {
-      status = NULL;
-    } else if (depth && (id == UNDO_LAST || k.sym == SDLK_BACKSPACE ||
-                         (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
-      added_row = -1;
-      di_free_image(disk);
-      disk = undo[--depth];
-      --additions;
-      dir_free(preview);
-      preview = dir_read_image(disk);
-      status = NULL;
-    } else if (id == SAVE && additions) {
-      if (di_export_new(disk, output)) break;
-      status = T("Cannot save. Check the output name and permissions.",
-                 "Kan inte spara. Kontrollera namn och behörighet.",
-                 "Speichern fehlgeschlagen. Name und Rechte prüfen.");
-    } else if (n && (id == STUDIO_DROP || id == STUDIO_COPY || k.sym == SDLK_SPACE)) {
-      if (!di_entry_info(disk, entries[selected]->rawname, NULL, NULL, NULL, NULL)) {
-        status = T("A file with this name is already on the right disk.",
-                   "En fil med samma namn finns redan på höger disk.",
-                   "Eine Datei mit diesem Namen ist bereits auf der rechten Disk.");
+    if (id == STUDIO_QUIT) break;
+    if (id == GO_BACK || k.sym == SDLK_F6) {
+      if (id == GO_BACK && s.pane[focus].query[0] && k.sym == SDLK_ESCAPE) {
+        s.pane[focus].query[0] = 0;
+        studio_filter(&s, focus);
+        status = NULL;
         continue;
       }
-      unsigned char *data = NULL;
-      int bytes = read_selected_entry(entries[selected], &data);
-      DiskImage *next =
-          di_stage_entry(disk, entries[selected]->rawname, entries[selected]->type, data, bytes);
-      free(data);
-      if (next) {
-        if (depth == UNDO_DEPTH) {
-          di_free_image(undo[0]);
-          memmove(undo, undo + 1, (--depth) * sizeof *undo);
-        }
-        undo[depth++] = disk;
-        disk = next;
-        ++additions;
-        dir_free(preview);
-        preview = dir_read_image(disk);
-        /* A scratched directory slot can be reused before the last entry. */
-        added_row = 0;
-        for (DirEntry *e = preview ? preview->firstentry : NULL; e; e = e->next) {
-          if (e->pseudo) continue;
-          if (!memcmp(e->rawname, entries[selected]->rawname, 16)) break;
-          ++added_row;
-        }
-        status = T("File added. Enter saves a new disk.", "Filen är tillagd. Enter sparar en ny disk.",
-                   "Datei hinzugefügt. Enter speichert die Kopie.");
-      } else
-        status = T("Cannot copy. Check the name, free space and source.",
-                   "Kan inte kopiera. Kontrollera namn, ledigt utrymme och källa.",
-                   "Name, Platz und Quelldatei prüfen.");
-    } else if (id >= FIRST && id < FIRST + 8) {
-      selected = first + id - FIRST;
+      if (!s.additions) break;
+      confirm = 1;
+      continue;
+    }
+    if (id == STUDIO_CANCEL) {
       status = NULL;
-    } else if (k.sym == SDLK_UP && selected)
-      --selected;
-    else if (k.sym == SDLK_DOWN && selected + 1 < n)
-      ++selected;
+      continue;
+    }
+    if (id == STUDIO_WHEEL || id == STUDIO_WHEEL + 1) focus = id - STUDIO_WHEEL;
+    if (k.sym == SDLK_TAB || k.sym == SDLK_LEFT || k.sym == SDLK_RIGHT) {
+      focus = k.sym == SDLK_TAB ? !focus : k.sym == SDLK_RIGHT;
+      status = NULL;
+      continue;
+    }
+    if ((id == STUDIO_SWAP || k.sym == SDLK_F7) && ready) {
+      if (studio_swap(&s)) {
+        focus = 0;
+        status = NULL;
+      } else
+        status = T("Save or discard the copy before swapping.",
+                   "Spara eller kasta kopian innan du byter plats.",
+                   "Kopie vor dem Tauschen speichern oder verwerfen.");
+      continue;
+    }
+    if (s.depth && (id == STUDIO_UNDO || k.sym == SDLK_BACKSPACE ||
+                    (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
+      status =
+          studio_undo(&s) ? NULL : T("Cannot undo.", "Kan inte ångra.", "Rückgängig nicht möglich.");
+      continue;
+    }
+    if (id == SAVE && s.additions) {
+      if (studio_output(&s, output) && di_export_new(right_pane->disk, output)) {
+        studio_saved(fsel, right_pane->folder, output);
+        break;
+      }
+      status = T("Cannot save. Check for an existing copy or a read-only folder.",
+                 "Kan inte spara. Finns kopian redan eller är mappen skrivskyddad?",
+                 "Kopie bereits vorhanden oder Ordner schreibgeschützt.");
+      continue;
+    }
+    if (ready && (id == STUDIO_COPY || id == STUDIO_DROP || k.sym == SDLK_SPACE)) {
+      if (!can_copy) continue;
+      StudioResult result = studio_copy(&s);
+      focus = 0;
+      status =
+          result == STUDIO_ADDED
+              ? T("File added. Enter saves a new disk.", "Filen är tillagd. Enter sparar en ny disk.",
+                  "Datei hinzugefügt. Enter speichert die Kopie.")
+          : result == STUDIO_DUPLICATE
+              ? T("This name already exists on the right disk.", "Namnet finns redan på höger disk.",
+                  "Name auf der rechten Disk bereits vorhanden.")
+              : T("Cannot copy. Check source and free space.",
+                  "Kan inte kopiera. Kontrollera källan och ledigt utrymme.",
+                  "Kopieren fehlgeschlagen. Quelle und Platz prüfen.");
+      continue;
+    }
+    if (id == STUDIO_PARENT || id == STUDIO_PARENT + 1 ||
+        (k.sym == SDLK_BACKSPACE && !s.pane[focus].query[0])) {
+      if (id >= STUDIO_PARENT) focus = id - STUDIO_PARENT;
+      status = studio_parent(&s, focus)
+                   ? NULL
+                   : T("Cannot open folder.", "Kan inte öppna mappen.", "Ordner nicht verfügbar.");
+      continue;
+    }
+    int row = -1;
+    if (id >= FIRST && id < FIRST + STUDIO_ROWS) {
+      focus = 0;
+      row = id - FIRST;
+    } else if (id >= STUDIO_LEFT && id < STUDIO_LEFT + STUDIO_ROWS) {
+      focus = 0;
+      row = id - STUDIO_LEFT;
+    } else if (id >= STUDIO_RIGHT && id < STUDIO_RIGHT + STUDIO_ROWS) {
+      focus = 1;
+      row = id - STUDIO_RIGHT;
+    }
+    StudioPane *p = &s.pane[focus];
+    if (row >= 0) p->selected = p->first + row;
+    if (row >= 0 || k.sym != SDLK_UNKNOWN) status = NULL;
+    if (!ready && (row >= 0 || id == SAVE)) {
+      if (p->disk) {
+        if (id == SAVE) focus = !focus;
+      } else if (studio_enter(&s, focus)) {
+        if (p->disk) focus = left->disk && right_pane->disk ? 0 : !focus;
+      } else
+        status = T("Choose another folder or a readable D64, D71 or D81.",
+                   "Välj en annan mapp eller en läsbar D64, D71 eller D81.",
+                   "Ordner oder lesbare D64, D71 oder D81 wählen.");
+    } else if (k.sym == SDLK_UP)
+      --p->selected;
+    else if (k.sym == SDLK_DOWN)
+      ++p->selected;
+    else if (k.sym == SDLK_PAGEUP)
+      p->selected -= STUDIO_ROWS;
+    else if (k.sym == SDLK_PAGEDOWN)
+      p->selected += STUDIO_ROWS;
     else if (k.sym == SDLK_HOME)
-      selected = 0;
-    else if (k.sym == SDLK_END && n)
-      selected = n - 1;
+      p->selected = 0;
+    else if (k.sym == SDLK_END)
+      p->selected = p->count - 1;
+    else if (!p->disk && k.sym != SDLK_UNKNOWN) {
+      size_t cursor = strlen(p->query);
+      if (type_text(k, p->query, sizeof p->query, &cursor)) studio_filter(&s, focus);
+    }
+    studio_selection(p);
   }
-  if (preview) dir_free(preview);
-  while (depth)
-    di_free_image(undo[--depth]);
-  di_free_image(disk);
 finish:
+  studio_close(&s);
   fs_draw(fsel);
   gfx_set_offset(gfx_offset);
   gfx_vbl();
@@ -2331,13 +2515,7 @@ static void browser(const char *title) {
   file_inspector(fs);
   panel(30, 69, 900, 40, 7, EDGE, PANEL);
   icon(43, 79, BACK, ACCENT);
-  const char *path = fs->path;
-  size_t home = cfg_homedir ? strlen(cfg_homedir) : 0;
-  if (home && !strncmp(path, cfg_homedir, home) &&
-      (!path[home] || path[home] == '/' || path[home] == '\\')) {
-    snprintf(info, sizeof info, "~%s", path + home);
-    path = info;
-  }
+  const char *path = browser_path(fs->path, info);
   while (*path && measure(path, 15, MONO) > 823)
     path += next_char(path, 0);
   label(79, 89, path, 15, MONO, INK, 835);
@@ -2434,7 +2612,12 @@ static void browser(const char *title) {
              T("Space   Tag", "Mellanslag   Markera", "Leertaste   Wählen"), fs->numtagged);
     menu_button(195, 610, 230, info, 0);
   }
-  if (image && select_mode != SEL_MULTIFILE) menu_button(195, 610, 230, "F6   Disk Studio", 0);
+  if (studio_available(fs)) {
+    menu_button(195, 610, 314, T("F6   Split view", "F6   Delad vy", "F6   Geteilte Ansicht"), 0);
+    rect(212, 622, 23, 18, 2, MINT);
+    rect(214, 624, 9, 14, 0, SUBTLE);
+    rect(225, 624, 8, 14, 0, SUBTLE);
+  }
   menu_button(552, 610, 68, "<", 0);
   menu_button(628, 610, 68, ">", 0);
   menu_button(710, 610, 220,
@@ -2592,8 +2775,7 @@ int signal_menu_event(SDL_Event *event) {
   static Uint32 when;
   if (event->type == SDL_KEYDOWN) {
     last = -1;
-    if (kbd_focus == FOCUS_SELECTDIR && fsel && fsel->dir && fsel->dir->blocksfree >= 0 &&
-        event->key.keysym.sym == SDLK_F6) {
+    if (kbd_focus == FOCUS_SELECTDIR && studio_available(fsel) && event->key.keysym.sym == SDLK_F6) {
       disk_studio();
       return 1;
     }
@@ -2624,8 +2806,8 @@ int signal_menu_event(SDL_Event *event) {
       sym.sym = SDLK_DOWN;
     else if (!left)
       return 0;
-    else if (inside(x, y, 195, 610, 230, 42) && select_mode != SEL_MULTIFILE && fsel->dir &&
-             fsel->dir->blocksfree >= 0) {
+    else if (inside(x, y, 195, 610, 314, 42) && studio_available(fsel)) {
+      last = -1;
       disk_studio();
       return 1;
     } else if (inside(x, y, 30, 69, 900, 40))
@@ -2930,10 +3112,11 @@ void signal_help(void) {
         T("Switch directory layout", "Växla mellan lista och galleri", "Liste oder Galerie wählen")},
        {"F5", T("Files: play a module or open a SID", "Filer: spela en modul eller öppna SID",
                 "Dateien: Modul spielen oder SID öffnen")},
-       {"F6", T("In a disk image, open Disk Studio", "I en diskavbild, öppna Disk Studio",
-                "Im Disk-Image Disk Studio öffnen")},
+       {"F6", T("Split view in the disk browser", "Delad vy i diskhanteringen",
+                "Geteilte Ansicht im Diskettenbrowser")},
        {T("Drag  /  Space", "Dra  /  Mellanslag", "Ziehen / Leertaste"),
-        T("Copy to the right disk", "Kopiera till höger disk", "Auf die rechte Disk kopieren")},
+        T("Copy right. F7 swaps disks", "Kopiera åt höger. F7 byter plats",
+          "Nach rechts kopieren. F7 tauscht Disks")},
        {"Enter", T("Save the disk as a new copy", "Spara disken som en ny kopia",
                    "Disk als neue Kopie speichern")},
        {T("Tools", "Verktyg", "Tools"),

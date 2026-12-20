@@ -155,6 +155,7 @@ TERM_SRCS := \
 	vice.c \
 	thumbnail.c \
 	signal_forms.c \
+	disk_studio.c \
 	signal_scene.c \
 	signal_draw.c \
 	board_tabs.c \

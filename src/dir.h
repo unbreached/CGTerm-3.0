@@ -1,3 +1,5 @@
+#ifndef CGTERM_DIR_H
+#define CGTERM_DIR_H
 typedef struct direntry {
   struct direntry *next;
   struct direntry *prev;
@@ -46,3 +48,4 @@ Dir *dir_read(const char *path);
 Dir *dir_read_browser(const char *path);
 void dir_free(Dir *dir);
 DirEntry *dir_find(Dir *dir, int entrynum);
+#endif

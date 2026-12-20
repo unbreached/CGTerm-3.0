@@ -26,6 +26,7 @@ void fs_free(FileSelector *fs);
 void fs_draw_name(FileSelector *fs, int entry, int line, int selected);
 void fs_draw(FileSelector *fs);
 
+int fs_subfolder(char next[256], const char *entry);
 Dir *fs_listing(FileSelector *fs, const char *path);
 signed int fs_read_dir(FileSelector *fs, const char *path);
 

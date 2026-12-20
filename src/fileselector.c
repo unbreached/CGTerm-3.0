@@ -269,3 +269,20 @@ void fs_draw(FileSelector *fs) {
     }
   }
 }
+
+/* Literal directory entries may themselves start with ~ or brackets. */
+int fs_subfolder(char next[256], const char *entry) {
+#ifdef WINDOWS
+  if (strlen(entry) == 5 && entry[0] == '[' && entry[2] == ':' && entry[4] == ']')
+    return cfg_change_dir(next, entry);
+  const char sep = '\\';
+#else
+  const char sep = '/';
+#endif
+  size_t base = strlen(next), len = strlen(entry);
+  int join = base && next[base - 1] != sep;
+  if (base + join + len >= 256) return 0;
+  if (join) next[base++] = sep;
+  memcpy(next + base, entry, len + 1);
+  return 1;
+}

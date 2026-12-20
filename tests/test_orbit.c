@@ -13,6 +13,7 @@
 #include "library.h"
 #include "releases.h"
 #include "diskimage.h"
+#include "disk_studio.h"
 #include "fileselector.h"
 extern FileSelector *fsel;
 int sendcrlf;
@@ -61,6 +62,75 @@ static void studio_pointer(Uint8 type, int x, int y) {
     ev.button.y = y * screen->h / 672;
   }
   assert(SDL_PushEvent(&ev) == 0);
+}
+
+static void split_browser_checks(const char *folder) {
+  SDL_keysym parent = {.sym = SDLK_BACKSPACE};
+  ui_selectdirkey(&parent);
+  assert(fsel && fsel->images_first && !strcmp(fsel->path, folder) && !fsel->current);
+  char other[512], output[512], name[24];
+  unsigned char raw[16];
+  snprintf(other, sizeof other, "%s/AA folder/Demo.d71", folder);
+  DiskImage *di = di_create_image(other, 349696);
+  di_rawname_from_name(raw, "DEMO DISK");
+  assert(di && !di_format(di, raw, (unsigned char *)"DM"));
+  for (int i = 0; i < 11; ++i) {
+    snprintf(name, sizeof name, "PART %02d", i);
+    di_rawname_from_name(raw, name);
+    ImageFile *out = di_open(di, raw, T_USR, "wb");
+    assert(out && di_write(out, seq, sizeof seq) == sizeof seq && !di_close(out));
+  }
+  assert(!di_free_image(di));
+  /* Open from the folder. Filter the destination alone, scroll its list,
+   * swap, then copy its last file back to a new D64 in the original folder. */
+  key(SDLK_a, 'a');
+  key(SDLK_a, 'a');
+  key(SDLK_RETURN, 13);
+  key(SDLK_RETURN, 13);
+  key(SDLK_TAB, 0);
+  key(SDLK_END, 0);
+  key(SDLK_F7, 0);
+  click_at(373, 602);
+  key(SDLK_F7, 0); /* cannot change directions with a pending edit */
+  key(SDLK_F6, 0);
+  key(SDLK_ESCAPE, 0); /* keep editing */
+  click_at(754, 602);
+  form_click(303, 626);
+  snprintf(output, sizeof output, "%s/01 Night Shift-copy.d64", folder);
+  di = di_load_image(output);
+  int type;
+  assert(di && !di_entry_info(di, raw, &type, NULL, NULL, NULL) && type == T_USR);
+  assert(!di_free_image(di));
+  assert(fsel && !strcmp(fsel->path, folder) &&
+         !strcmp(dir_find(fsel->dir, fsel->offset + fsel->current)->name, "01 Night Shift-copy.d64"));
+  snprintf(output, sizeof output, "%s/01 Night Shift.d64", folder);
+  di = di_load_image(output);
+  assert(di && di_entry_info(di, raw, NULL, NULL, NULL, NULL) == 62 && !di_free_image(di));
+  /* Re-enter and leave without losing the browser selection. */
+  int before = fsel->current;
+  SDL_Event ev = {0};
+  ev.type = SDL_KEYDOWN;
+  ev.key.keysym.sym = SDLK_F6;
+  key(SDLK_F6, 0);
+  assert(signal_menu_event(&ev) && fsel->current == before);
+  /* More staged entries than the undo limit must not unlock navigation. */
+  DiskStudio split = {0};
+  char nested[256];
+  assert(snprintf(nested, sizeof nested, "%s/AA folder", folder) < (int)sizeof nested);
+  assert(studio_image(&split, 0, nested, "Demo.d71"));
+  assert(!studio_image(&split, 1, nested, "Demo.d71"));
+  assert(studio_image(&split, 1, folder, "ZZ.d81"));
+  for (int i = 0; i < 10; ++i) {
+    split.pane[0].selected = i;
+    assert(studio_copy(&split) == STUDIO_ADDED);
+  }
+  assert(!studio_folder(&split, 1, folder) && !studio_swap(&split));
+  for (int i = 0; i < STUDIO_UNDO_DEPTH; ++i)
+    assert(studio_undo(&split));
+  assert(split.additions == 2 && !studio_undo(&split) && !studio_swap(&split));
+  studio_close(&split);
+  puts("Split browser: folder entry, independent paths, scrolling, swap, D71 to D64, discard guard and "
+       "bounded undo passed");
 }
 
 static void member_checks(int argc, char **argv) {
@@ -156,6 +226,7 @@ static void member_checks(int argc, char **argv) {
   key(SDLK_RETURN, 13);
   key(SDLK_SPACE, 32);
   key(SDLK_ESCAPE, 0);
+  key(SDLK_d, 'd'); /* confirm discard */
   assert(signal_menu_event(&ev) && access(exported, F_OK));
   key(SDLK_RETURN, 13);
   click_at(115, 191);
@@ -237,6 +308,7 @@ static void member_checks(int argc, char **argv) {
   snprintf(expected, sizeof expected, "%s\n", tune);
   assert(!strcmp(expected, actual));
   cfg_vice[0] = 0;
+  split_browser_checks(folder);
   SDL_keysym escape = {.sym = SDLK_ESCAPE};
   ui_selectdirkey(&escape);
   snprintf(cfg_dldir, 256, "%s", cfg_homedir);
