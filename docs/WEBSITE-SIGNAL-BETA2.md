@@ -12,7 +12,7 @@ Press **Cmd+K** on Mac or **Ctrl+K** on Windows and Linux to find a command. Typ
 
 ### Build a disk for the next demo night
 
-Open a D64, D71 or D81 and press **F6**. Pick a second image from the same folder and drag programs or text files onto it. Disk Studio shows the remaining blocks as you go. Undo the last eight additions and save a new copy. Both originals stay intact.
+Press **F6 Split view** in the disk browser. Pick a D64, D71 or D81 on each side, even in different folders. Press **F7** to swap sides, then drag programs or text files from the left disk to the right. Disk Studio shows the remaining blocks as you go. Undo the last eight additions and save a new copy. Both originals stay intact.
 
 Choose **Radio → Open music file** or press **O** in Radio. Play local MOD, XM, S3M and IT files with the same volume controls and spectrum display as a stream. **F5** still works in Files. SID files open in VSID when it is installed beside VICE. The four radio stations are still available, with the station operator shown in the player.
 
@@ -32,6 +32,7 @@ Use the new library backup to take your bookmarks, favorites, thumbnails and dis
 | --- | --- |
 | [Gallery](signal-gallery.png) | Six boards with illustrated placeholders, platform icons and favorite floppies. |
 | [Command search](signal-commands.png) | Search field and keyboard-selectable list of directory and connection commands. |
+| [Split view](signal-split.png) | Two independently scrollable disk directories with Copy from, Copy to and Swap sides. |
 | [Disk Studio](signal-studio.png) | Dragging READ ME from a D64 onto a highlighted D81 copy with INTRO already added. |
 | [Local music](signal-local.png) | The Radio panel playing an XM module with a live spectrum. |
 | [Updates](signal-updates.png) | The installed beta version, startup check preference and GitHub release link. |

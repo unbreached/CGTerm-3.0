@@ -104,7 +104,7 @@ The inventory checks availability in source. It does not certify every shortcut 
 | Boards | Ctrl+G or Cmd+G | List or six-card gallery |
 | Gallery | Shift+Left or Right | Change directory tab |
 | Files or Radio | F5 in Files, O in Radio | Play a local module or launch external VSID |
-| Inside a D64, D71 or D81 | F6 | In Disk Studio, drag to the right pane or press Space. Backspace undoes, Enter saves and Esc cancels. |
+| Disk browser, folder or image | F6 | Toggle split view. Tab switches panes. F7 swaps disks. Drag right or press Space to copy. Backspace undoes, Enter saves a new image. |
 | Tools → Sessions & macros | Transfer history, Resume saved tabs, Session replay | Local history, manual reconnect and opt-in replay |
 | Desktop footer or Tools → Help & app | F11 or Updates | Compare stable and beta tags, check now or disable the launch check |
 | Settings → Devices & sessions | Back up library or Restore library | Review an unencrypted .cgtb file and merge new boards without login data |

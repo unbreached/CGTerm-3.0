@@ -256,12 +256,20 @@ Signal only writes a thumbnail when you save it. A thumbnail can show private te
 
 ## Disk Studio
 
-![Dragging a SEQ onto a new D81 after adding a PRG](signal-studio.png)
+![Disk browser with the F6 Split view button beside Back](signal-split-browser.png)
 
-1. Place two D64, D71 or D81 images in one directory. Open the source in **Files → Browse or mount disk**.
-2. Press **F6** inside the disk and choose the second disk as a template. Search filters by filename.
-3. Drag a closed PRG, SEQ or USR anywhere on the right disk, including its heading. The filename follows the pointer and the pane lights up. Esc during a drag or releasing outside the pane cancels it. You can also select a file and press **Space** or click the arrow between the disks. Check the highlighted file and remaining blocks. Duplicate names are rejected. Backspace or Ctrl+Z (Cmd+Z on Mac) reverses up to eight additions.
-4. **Enter** writes a new disk next to the template, such as `games-copy.d81`. An existing copy blocks the save. Esc discards the work. Neither original is modified. On Unix, use a filesystem with hard-link support for publishing copies and library backups.
+1. Open **Files → Browse or mount disk**. Highlight a D64, D71 or D81 and click **F6 Split view**. This works from a folder or inside an image. If no disk is selected, choose one in each pane.
+2. **Copy from** is the source on the left. **Copy to** is the template on the right. Each pane can browse a different folder. Type to filter, click a disk or press **Enter** to open it. Click **Change** to choose another disk. **Tab** or Left and Right changes focus. The mouse wheel scrolls the pane under the pointer.
+3. Press **F7 Swap sides** to reverse the direction before adding files. The copy direction always runs left to right, even when you scroll the right pane.
+
+![Two disk directories with different scroll positions and the Swap sides control](signal-split.png)
+
+4. Select a closed PRG, SEQ or USR on the left and press **Space**, click **Copy** or drag the file onto the right pane. The filename follows the pointer. Esc during a drag or releasing outside the pane cancels it. Duplicate names are rejected.
+5. Check the right pane and remaining free blocks. **Backspace**, **Ctrl+Z** or **Cmd+Z** undoes up to eight additions. Disk choices stay locked while changes are pending.
+6. **Enter** writes a new disk beside the right-hand image, such as `games-copy.d81`. The header shows the intended filename. Existing files are never overwritten. Both originals stay unchanged. When the copy is saved in the folder you started in, the browser selects the new disk. On Unix the destination filesystem must support hard links.
+7. **F6** returns to the single-pane browser. **Esc** first clears an active filter. When leaving with unsaved changes, **D** discards the copy and **Esc** keeps editing.
+
+![Dragging a SEQ onto a new D81 after adding a PRG](signal-studio.png)
 
 ### Local music
 

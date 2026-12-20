@@ -7,7 +7,7 @@ Local preview built 20 December 2026 on the `develop/signal-next` branch. The pu
 1. Start **CGTerm Signal**. Press **Cmd+G** on Mac or **Ctrl+G** elsewhere. Search for a board. Try Shift+Right and the arrow keys, then switch to the list again. Check that the selected board is still visible.
 2. Open **Cmd+K** or **Ctrl+K**. Search for “theme” in English or “tema” in Swedish. Try Workbench and Amber CRT. Restore Signal with the arrow keys.
 3. Go to **Settings → Devices & sessions → Back up library**. Pick a new filename in an existing folder. In **Restore library**, choose Review. Existing addresses should show zero new entries for a fresh backup. Esc cancels before merging.
-4. Open a test D64 and press **F6** with a second image in the same folder. Drag a PRG onto the right disk title. Start another drag and press Esc before releasing. Add a SEQ with Space. Undo once. Save and open the new copy. Confirm that only the PRG was added and both originals are unchanged.
+4. Highlight a test D64 and press **F6**. Pick a D71 or D81 in another folder on the right. Scroll each pane, then press **F7** twice to test swapping. Drag a PRG onto the right disk title. Start another drag and press Esc before releasing. Add a SEQ with Space. Undo once. Save and open the new copy. Confirm that only the PRG was added and both originals are unchanged.
 5. Choose **Radio → Open music file** or press **O**. Play an XM or MOD, reopen the picker and cancel. Check mute and volume. Switch to a station with **1–4** and Enter. Test **5 Local** with a SID if VSID is installed.
 6. Call a board you trust. Choose **New tab** when opening a second one. Check each tab’s terminal mode and scrollback. Close a tab with × and first cancel, then confirm. Make sure the other connection remains usable.
 7. With no private text on screen, try **Tools → Sessions & macros → Session replay**. Record a public menu, press Esc and play it back. Seek with the arrows and clear the clip.
@@ -15,6 +15,10 @@ Local preview built 20 December 2026 on the `develop/signal-next` branch. The pu
 9. Press **F11** on the desktop. Compare the installed, stable and beta versions. Press **A** to disable the startup check, close the app and reopen it. The comparison should be empty until you choose **Check now**. Re-enable the check with **A**.
 
 The normal macOS and Linux app uses the current Signal profile at `~/.cgterm-signal`. Windows uses `%APPDATA%\CGTerm Signal`. A separate source checkout does not isolate a profile. Avoid running two versions against the same profile at once. The Flatpak profile is separate. A library backup is unencrypted and deliberately excludes notes, credentials and macros. Preserve the profile separately before a migration.
+
+## Split view build
+
+The `beta2-split` build adds independent disk browsing to the previous fixes. The automated test selects a D64 in the folder view, opens a D71 in a subfolder, scrolls the right pane, swaps sides and copies a USR file into a new D64. It reopens the copy and the original to verify that the change appears only in the copy. A second test covers D64 to D81 drag and drop. A pending edit blocks swapping, and the discard dialog lets you return to editing. The macOS regression, stress and sanitizer runs passed. The Mac app launched with a fresh test profile and the Windows installer passed the 69-file extraction check. A native Windows test and a new Linux build remain pending for this revision.
 
 ## Follow-up build
 

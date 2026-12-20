@@ -11,7 +11,8 @@ Genesis*Project · 2026
 - Remember bookmarked tabs on request and choose which ones to reconnect.
 - Review 32 transfer results and replay a short, memory-only terminal clip.
 - Merge a directory backup with favorites and thumbnails. Keep login data separate.
-- Drag PRG, SEQ and USR files onto the right disk, including the header. Esc cancels a drag. Undo the last eight additions.
+- Press F6 in the disk browser to open two panes. Browse separate folders and use F7 to swap disks.
+- Drag PRG, SEQ and USR files onto the right disk or press Space. Undo up to eight additions. Enter saves a separate copy.
 - Open local tracker modules from Radio with O or from Files with F5. SID files launch in VSID.
 - Check GitHub for stable and beta releases in the background on launch. Press F11 to see versions or disable the launch check.
 - Add experimental Linux packages and installer tests for each desktop platform.
