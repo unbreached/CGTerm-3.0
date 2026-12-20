@@ -43,6 +43,7 @@ void scripted_directory(void) {
   assert(getsockname(listener, (struct sockaddr *)&addr, &len) == 0);
   assert(listen(listener, 1) == 0);
   assert(cfg_numbookmarks > 0);
+  assert(!cfg_check_updates && releases_state() == RELEASE_IDLE);
   assert(cfg_zoom == 2 && !gfx_status_enabled() && !cfg_splash);
   free(cfg_bookmark_host[0]);
   cfg_bookmark_host[0] = strdup("127.0.0.1");
@@ -108,7 +109,7 @@ int main(int argc, char **argv) {
   cfg_user_file(path, sizeof path, "cgtermrc");
   FILE *profile=fopen(path,"w");
   assert(profile);
-  fputs("zoom = 2\nstatusline = no\nsplash = no\n",profile);
+  fputs("zoom = 2\nstatusline = no\nsplash = no\ncheckupdates = 0\n",profile);
   assert(!fclose(profile));
   return run_terminal(2, args);
 }
