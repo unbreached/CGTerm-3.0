@@ -14,6 +14,7 @@
 #include "signal_forms.h"
 #include "board_tabs.h"
 #include "replay.h"
+#include "library.h"
 #include "config.h"
 #include "signal_draw.h"
 #include "signal_scene.h"
@@ -1375,6 +1376,110 @@ static void device_dialog(const char *dir, const char *name, const char *upload,
 
 void signal_ultimate(const char *dir, const char *name) { device_dialog(dir, name, name, NULL, 0); }
 
+void signal_library(int restore) {
+  char path[768], summary[192];
+  snprintf(path, sizeof path, "%s/CGTerm-Signal.cgtb", cfg_dldir);
+  size_t cursor = strlen(path);
+  const char *status = NULL;
+  int done = 0, prefs = 0;
+  Library *lib = NULL;
+  while (start(restore ? T("Restore library", "Återställ bibliotek", "Bibliothek laden")
+                       : T("Back up library", "Säkerhetskopiera", "Sicherung erstellen"))) {
+    if (!lib && !done)
+      field(8, 174, 158, 612, T("Backup file", "Säkerhetskopia", "Sicherungsdatei"), path, 1, cursor);
+    else
+      label(174, 172, path, 15, MONO, MINT, 609);
+    if (lib)
+      snprintf(summary, sizeof summary,
+               T("%d boards  /  %d new  /  %d pictures", "%d BBS:er  /  %d nya  /  %d bilder",
+                 "%d Boards  /  %d neu  /  %d Bilder"),
+               library_count(lib), library_missing(lib), library_pictures(lib));
+    else
+      snprintf(summary, sizeof summary,
+               T("%d boards  /  favorites, themes and thumbnails",
+                 "%d BBS:er  /  favoriter, teman och bilder",
+                 "%d Boards  /  Favoriten, Farben und Bilder"),
+               cfg_numbookmarks);
+    label(174, 246, summary, 16, CODE, INK, 610);
+    if (lib) {
+      int hot = area(FIRST, 173, 280, 610, 44);
+      rect(173, 280, 610, 44, 4, hot ? SELECTED : SUBTLE);
+      label(189, 302, prefs ? "[x]" : "[ ]", 16, CODE, ACCENT, 44);
+      label(236, 302,
+            T("Restore appearance and language", "Återställ utseende och språk",
+              "Aussehen und Sprache laden"),
+            16, UI, INK, 536);
+    }
+    label(174, 365,
+          restore ? T("Existing boards and welcome pictures stay in place.",
+                      "Befintliga BBS:er och bilder behålls.",
+                      "Bestehende Boards und Bilder bleiben erhalten.")
+                  : T("Pictures can contain private text. Keep this file safe.",
+                      "Bilder kan innehålla privat text. Förvara filen säkert.",
+                      "Bilder können private Texte enthalten. Datei sicher aufbewahren."),
+          15, UI, DIM, 610);
+    label(174, 399,
+          T("Excludes passwords, notes, macros and history.",
+            "Lösenord, anteckningar, makron och historik utelämnas.",
+            "Ohne Passwörter, Notizen, Makros und Verlauf."),
+          15, UI, DIM, 610);
+    if (!done && !lib)
+      label(174, 453,
+            T("Ctrl+U clears the path. Use a .cgtb file.",
+              "Ctrl+U rensar sökvägen. Använd en .cgtb-fil.",
+              "Strg+U leert den Pfad. Datei mit .cgtb wählen."),
+            14, MONO, SOFT, 610);
+    buttons(status,
+            done      ? T("Done", "Klar", "Fertig")
+            : lib     ? T("Merge", "Slå ihop", "Übernehmen")
+            : restore ? T("Review", "Granska", "Prüfen")
+                      : T("Create", "Skapa", "Erstellen"),
+            0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK || (id == SAVE && done)) break;
+    if (done) continue;
+    if (lib && (id == FIRST || k.sym == SDLK_SPACE)) {
+      prefs = !prefs;
+      continue;
+    }
+    if (id != SAVE) {
+      if (!lib && k.sym) {
+        type_text(k, path, sizeof path, &cursor);
+        status = NULL;
+      }
+      continue;
+    }
+    const char *ext = strrchr(path, '.');
+    if (!path_is_absolute(path) || !ext || SDL_strcasecmp(ext, ".cgtb")) {
+      status = T("Use a full path ending in .cgtb.", "Ange hela sökvägen till en .cgtb-fil.",
+                 "Vollständigen Pfad mit .cgtb angeben.");
+    } else if (!restore) {
+      done = library_save(path);
+      status = done ? T("Backup saved.", "Säkerhetskopian har sparats.", "Sicherung gespeichert.")
+                    : T("Cannot save. Use a new filename in a writable folder.",
+                        "Välj ett nytt namn i en skrivbar mapp.",
+                        "Neuen Namen und beschreibbaren Ordner wählen.");
+    } else if (!lib) {
+      lib = library_load(path);
+      status = lib ? NULL
+                   : T("Unreadable or damaged backup.", "Oläslig eller skadad kopia.",
+                       "Sicherung unlesbar oder beschädigt.");
+    } else {
+      int ok = library_merge(lib, prefs);
+      done = ok != 0;
+      status = ok > 0   ? T("Library restored.", "Biblioteket är återställt.", "Bibliothek geladen.")
+               : ok < 0 ? T("Boards restored. A picture or setting failed.",
+                            "BBS:er återställda. Fel på bild eller inställning.",
+                            "Boards geladen. Bild oder Einstellung fehlt.")
+                        : T("Merge failed. Check directory space and permissions.",
+                            "Kunde inte slå ihop. Kontrollera utrymme och behörighet.",
+                            "Speicherplatz und Rechte prüfen.");
+    }
+  }
+  library_free(lib);
+}
+
 void signal_vice(void) {
   char value[sizeof cfg_vice];
   snprintf(value, sizeof value, "%s", vice_path());
@@ -2328,7 +2433,8 @@ void signal_help(void) {
       T("Disk browser", "Diskhantering", "Diskettenbrowser"),
       T("Tools and settings", "Verktyg och inställningar", "Tools und Einstellungen"),
       T("Radio and hardware", "Radio och hårdvara", "Radio und Hardware"),
-      T("C64 keyboard", "C64-tangentbord", "C64-Tastatur")};
+      T("C64 keyboard", "C64-tangentbord", "C64-Tastatur"),
+      T("Signal shortcuts", "Genvägar i Signal", "Signal-Kurzbefehle")};
   enum { PAGES = sizeof titles / sizeof *titles, ITEMS = 9 };
   HelpRow pages[PAGES][ITEMS] = {
       {{"[+]   Ctrl+N", T("Add a board and choose its platform", "Lägg till BBS och välj plattform",
@@ -2439,7 +2545,28 @@ void signal_help(void) {
        {"Backspace  /  Del", "DEL   /   INST"},
        {"F1 ... F8",
         T("Send C64 function keys", "Skicka C64-funktionstangenter", "C64-Funktionstasten senden")},
-       {"Ctrl+V", T("Paste from the clipboard", "Klistra in", "Aus Zwischenablage einfügen")}}};
+       {"Ctrl+V", T("Paste from the clipboard", "Klistra in", "Aus Zwischenablage einfügen")}},
+      {{"Ctrl+K", T("Find a command or setting", "Sök kommando eller inställning",
+                    "Befehl oder Einstellung suchen")},
+       {"Ctrl+G",
+        T("Switch directory layout", "Växla mellan lista och galleri", "Liste oder Galerie wählen")},
+       {"F5", T("Files: play a module or open a SID", "Filer: spela en modul eller öppna SID",
+                "Dateien: Modul spielen oder SID öffnen")},
+       {"F6", T("In a disk image, open Disk Studio", "I en diskavbild, öppna Disk Studio",
+                "Im Disk-Image Disk Studio öffnen")},
+       {"Space", T("Stage a file for the new disk", "Lägg till fil på den nya disken",
+                   "Datei für Disk-Kopie vormerken")},
+       {"Enter", T("Save the disk as a new copy", "Spara disken som en ny kopia",
+                   "Disk als neue Kopie speichern")},
+       {T("Tools", "Verktyg", "Tools"),
+        T("Record and replay up to 3 minutes", "Spela in och visa upp till 3 minuter",
+          "Bis zu 3 Minuten Bildschirm aufnehmen")},
+       {T("Sessions", "Sessioner", "Sitzungen"),
+        T("Resume tabs and view transfers", "Återuppta flikar och se överföringar",
+          "Tabs fortsetzen und Transfers ansehen")},
+       {T("Devices", "Enheter", "Geräte"),
+        T("Back up or restore the directory", "Kopiera eller återställ katalogen",
+          "Verzeichnis sichern oder laden")}}};
   int page = 0;
   while (start(T("Signal help", "Signal-hjälp", "Signal-Hilfe"))) {
     char num[12];

@@ -161,6 +161,23 @@ static int finish_replacement(FILE *out, const char *temp, const char *path, int
   return 0;
 }
 
+/* Publish a completed portable backup without overwriting an existing file. */
+int cfg_new_file(const char *path, const void *bytes, size_t size) {
+  char temp[1200];
+  FILE *fp = open_replacement_mode(path, temp, sizeof temp, 1);
+  if (!fp) return 0;
+  int ok = fwrite(bytes, 1, size, fp) == size;
+  if (fclose(fp)) ok = 0;
+#ifdef WINDOWS
+  if (ok && MoveFileExA(temp, path, MOVEFILE_WRITE_THROUGH)) return 1;
+  ok = 0;
+#else
+  if (ok) ok = !link(temp, path);
+#endif
+  remove(temp);
+  return ok;
+}
+
 int cfg_replace_binary(const char *path, const char *header, const void *bytes, size_t size) {
   char temp[1024];
   FILE *out = open_replacement_mode(path, temp, sizeof temp, 1);

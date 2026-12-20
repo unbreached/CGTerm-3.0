@@ -56,16 +56,21 @@ void replay_stop(Uint32 now) {
 
 void replay_record(const Thumbnail *image, Uint32 now) {
   if (!clip.active || !image) return;
-  if (now - clip.start >= MAX_MS) { replay_stop(now); return; }
+  if (now - clip.start >= MAX_MS) {
+    replay_stop(now);
+    return;
+  }
   int rows[THUMB_H], count = 0;
   clip.last = now;
   for (int y = 0; y < THUMB_H; y++)
-    if (!clip.head || memcmp(clip.prior.rgb[y], image->rgb[y], sizeof image->rgb[y]))
-      rows[count++] = y;
+    if (!clip.head || memcmp(clip.prior.rgb[y], image->rgb[y], sizeof image->rgb[y])) rows[count++] = y;
   if (!count) return;
   size_t bytes = sizeof(Frame) + count * sizeof(Line);
   Frame *f = bytes <= LIMIT - clip.used ? malloc(bytes) : NULL;
-  if (!f) { replay_stop(now); return; }
+  if (!f) {
+    replay_stop(now);
+    return;
+  }
   f->ms = clip.head ? now - clip.start : 0;
   f->lines = count;
   f->next = NULL;
@@ -74,8 +79,10 @@ void replay_record(const Thumbnail *image, Uint32 now) {
     f->changed[i].y = y;
     memcpy(f->changed[i].pixels, image->rgb[y], sizeof image->rgb[y]);
   }
-  if (clip.tail) clip.tail->next = f;
-  else clip.head = f;
+  if (clip.tail)
+    clip.tail->next = f;
+  else
+    clip.head = f;
   clip.tail = f;
   clip.prior = *image;
   clip.used += bytes;
@@ -84,9 +91,14 @@ void replay_record(const Thumbnail *image, Uint32 now) {
 void replay_sample(Uint32 now) {
   if (!clip.active || now - clip.last < INTERVAL) return;
   Thumbnail *image = malloc(sizeof *image);
-  if (!image || !thumbnail_capture(image, SDL_GetVideoSurface())) replay_stop(now);
-  else replay_record(image, now);
-  if (image) { secret_clear(image, sizeof *image); free(image); }
+  if (!image || !thumbnail_capture(image, SDL_GetVideoSurface()))
+    replay_stop(now);
+  else
+    replay_record(image, now);
+  if (image) {
+    secret_clear(image, sizeof *image);
+    free(image);
+  }
 }
 
 const Thumbnail *replay_frame(Uint32 elapsed) {

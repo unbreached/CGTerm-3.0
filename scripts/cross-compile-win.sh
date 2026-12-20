@@ -114,7 +114,7 @@ OBJDIR="$ROOT_DIR/build/obj-win32"
 SRCDIR="$ROOT_DIR/src"
 
 COMMON="vault kernal gfx net config paths keyboard menu font timer crc sound macro ui clipboard modem modem_audio radio music music_preload ansi cp437font login"
-TERM="ultimate ultimate_ident vice thumbnail signal_forms signal_scene signal_draw board_tabs replay orbit xfer xmodem punter rainbow zmodem diskimage dir fileselector session ui_term"
+TERM="ultimate ultimate_ident vice thumbnail signal_forms signal_scene signal_draw board_tabs replay library orbit xfer xmodem punter rainbow zmodem diskimage dir fileselector session ui_term"
 
 # Compile common objects
 echo "[*] Compiling common sources..."

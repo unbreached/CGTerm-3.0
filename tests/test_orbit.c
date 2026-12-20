@@ -10,6 +10,7 @@
 #include "ansi.h"
 #include "sound.h"
 #include "music.h"
+#include "library.h"
 #include "diskimage.h"
 #include "fileselector.h"
 extern FileSelector *fsel;
@@ -1625,6 +1626,35 @@ int main(int argc, char **argv) {
     assert(!replay_active() && replay_length()==180000);
     replay_clear();
     puts("Signal: replay timing, rollover, reverse seek, time limit and clear passed");
+  }
+  {
+    char archive[512];
+    snprintf(archive, sizeof archive, "%s/test.cgtb", cfg_homedir);
+    int before = cfg_numbookmarks;
+    static Thumbnail image;
+    image.rgb[8][13][2] = 37;
+    assert(cfg_update_board(-1, "Library Test", "library.invalid", 2323, DOS_HIGH, 0));
+    cfg_favorite[before] = 1;
+    assert(thumbnail_save("library.invalid", 2323, &image));
+    assert(library_save(archive) && !library_save(archive));
+    assert(!cfg_update_board(before, NULL, NULL, 0, 0, 0));
+    assert(cfg_update_board(before, NULL, NULL, 0, 0, 1));
+    assert(thumbnail_remove("library.invalid", 2323));
+    Library *copy = library_load(archive);
+    assert(copy && library_count(copy) == before + 1 && library_pictures(copy) >= 1 &&
+           library_missing(copy) == 1);
+    assert(library_merge(copy, 0) == 1 && cfg_numbookmarks == before + 1 && cfg_favorite[before] &&
+           cfg_bookmark_termmode[before] == DOS_HIGH && library_missing(copy) == 0);
+    const Thumbnail *restored = thumbnail_load("library.invalid", 2323);
+    assert(restored && !memcmp(restored, &image, sizeof image));
+    assert(library_merge(copy, 0) == 1 && cfg_numbookmarks == before + 1);
+    library_free(copy);
+    FILE *f = fopen(archive, "r+b");
+    assert(f && !fseek(f, 43, SEEK_SET));
+    int byte = fgetc(f);
+    assert(byte != EOF && !fseek(f, 43, SEEK_SET) && fputc(byte ^ 1, f) != EOF && !fclose(f));
+    assert(!library_load(archive));
+    puts("Signal: library export, merge, duplicate, picture and corruption checks passed");
   }
   assert(vice_format("demo file.d64") && vice_format("INTRO.PRG") && vice_format("Disk.d81"));
   assert(!vice_format("../disk.d64") && !vice_format("disk.d64.exe") && !vice_format("disk:run.d64"));

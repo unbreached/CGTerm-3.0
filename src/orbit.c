@@ -69,6 +69,8 @@ enum {
   SCREEN_PATH,
   VICE_PATH,
   RECOVER_TABS,
+  BACKUP_LIBRARY,
+  RESTORE_LIBRARY,
   ULTIMATE_ADDRESS,
   PREFERENCES
 };
@@ -1372,6 +1374,10 @@ static const char *const themes[SIGNAL_THEME_COUNT] = {
     "Signal", "C64 Blue", "Workbench", "Amber CRT", "Green Phosphor"};
 static const char *pref_name(int i) {
   switch (i) {
+  case BACKUP_LIBRARY:
+    return T("Back up library", "Säkerhetskopiera", "Sicherung erstellen");
+  case RESTORE_LIBRARY:
+    return T("Restore library", "Återställ bibliotek", "Bibliothek laden");
   case RECOVER_TABS:
     return T("Remember open tabs", "Kom ihåg flikar", "Offene Tabs merken");
   case DESKTOP_THEME:
@@ -3533,7 +3539,12 @@ void orbit_show(void) {
           signal_macros(0);
         else if (selected == ULTIMATE_ADDRESS)
           signal_ultimate(NULL, NULL);
-        else if (selected == VICE_PATH)
+        else if (selected == BACKUP_LIBRARY || selected == RESTORE_LIBRARY) {
+          signal_library(selected == RESTORE_LIBRARY);
+          thumbnail_forget_cache();
+          filter();
+          gfx_status_refresh();
+        } else if (selected == VICE_PATH)
           signal_vice();
         else if (selected >= UPLOAD_PATH && selected < RECOVER_TABS) {
           folder = selected - UPLOAD_PATH;

@@ -159,6 +159,7 @@ TERM_SRCS := \
 	signal_draw.c \
 	board_tabs.c \
 	replay.c \
+	library.c \
 	orbit.c \
 	xfer.c \
 	xmodem.c \
