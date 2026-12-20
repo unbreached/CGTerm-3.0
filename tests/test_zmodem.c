@@ -397,14 +397,14 @@ static int count_byte(unsigned char b) { int i, n = 0; for (i = 0; i < outq_len;
 
 int main(int argc, char **argv) {
   char path[1200]; int i, rc;
-  char tmpl[1024];
+  char tmpl[1018];  /* leave room for /recv and its terminator */
   const char *tmp = getenv("TMPDIR");
   (void)argc; (void)argv;
 
   signal(SIGPIPE, SIG_IGN);
   crc_init();
   if (!tmp || !*tmp) tmp = "/tmp";
-  snprintf(tmpl, sizeof(tmpl), "%s/cgt-zmodem-XXXXXX", tmp);
+  if (snprintf(tmpl, sizeof(tmpl), "%s/cgt-zmodem-XXXXXX", tmp) >= (int)sizeof(tmpl)) return 1;
   if (!mkdtemp(tmpl)) { perror("mkdtemp"); return 1; }
   snprintf(srcdir, sizeof(srcdir), "%s/src", tmpl); mkdir(srcdir, 0700);
   snprintf(recvdir, sizeof(recvdir), "%s/recv", tmpl); mkdir(recvdir, 0700);

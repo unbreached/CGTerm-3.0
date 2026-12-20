@@ -25,7 +25,10 @@
 #include "ui.h"
 #include "session.h"
 #include "login.h"
+#include "macro.h"
 #include "clipboard.h"
+#include "orbit.h"
+#include "board_tabs.h"
 
 
 #include "version.h"
@@ -33,7 +36,26 @@
 int sendcrlf = 0;
 static int was_connected = 0;
 unsigned int lastsend = 0;
-unsigned int lastrecv = 0;
+/* Ten serial bits per character. Carry fractional bytes between ticks
+ * and cap catch-up after a menu, a paused connection or an idle line. */
+static int paced_receive(void) {
+  static unsigned last, credit;
+  static int previous;
+  unsigned now = timer_get_ticks();
+  int delay = cfg_recvdelay;
+  if (!delay) { previous = 0; return net_receive(); }
+  unsigned baud = delay == 1 ? 9600 : delay == 4 ? 2400 : delay == 8 ? 1200 :
+                  delay == 33 ? 300 : delay > 10000 ? (unsigned)delay : 10000u / delay;
+  if (previous != delay) { last = now; credit = 10000; previous = delay; }
+  unsigned elapsed = now - last;
+  last = now;
+  credit += (elapsed > 32 ? 32 : elapsed) * baud;
+  if (credit < 10000) return -1;
+  int byte = net_receive();
+  if (byte < 0) credit = 0;
+  else credit -= 10000;
+  return byte;
+}
 unsigned int lastvbl = 0;
 /* Seeded into the bookmark file on first run (never into the config, so
  * the user can delete them). */
@@ -50,6 +72,19 @@ static const char *default_bookmarks[] = {
   "Raveolution, raveolution.hopto.org, 64128",
   "The Valley, valley64.com, 6400",
   NULL
+};
+
+static const struct {const char *name,*host,*software;int port,profile;} signal_boards[]={
+  {"Altar of Wares","altarofwaresbbs.hopto.org","C-Base",6464,C64_ROM},
+  {"Cottonwood","cottonwoodbbs.dyndns.org","Color 64",6502,C64_ROM},
+  {"13th Floor","13th.hoyvision.com","Image BBS",6400,C64_ROM},
+  {"DarkForce!","darkforce-bbs.dyndns.org","Atari ST",1040,ATARI_ST},
+  {"Star Fleet HQ","bbs.sfhqbbs.org","Atari ST",5983,ATARI_ST},
+  {"Sanctuary / Fairlight","sanctuary.zapto.org","",1541,AMIGA_PLUS},
+  {"Fastline","fastline.nu","",1541,AMIGA_PLUS},
+  {"Digital Highway","digitalhighway.com.se","",1084,AMIGA_PLUS},
+  {"Northern Palace","thenorthernpalace.com","",2020,AMIGA_PLUS},
+  {"Phantasm","phantasm.bbs.io","",4489,AMIGA_PLUS}
 };
 
 char *default_cgterm_cfg[] = {
@@ -124,6 +159,9 @@ static unsigned char main_getkey(void) {
  * (a password) was sent to the next board that answered, including an
  * automatic redial. */
 static void session_reset(void) {
+  session_reset_sentinel();
+  if (orbit_enabled) orbit_connection_reset();
+  macro_play = 0;
   clipboard_paste_clear();
   login_abort();
   ui_autostart_reset();
@@ -135,7 +173,18 @@ int main(int argc, char *argv[]) {
   int opt;
   char fname[1024];
     
-  cfg_init(argv[0]);
+#ifdef CGTERM_ORBIT
+  /* The preview owns a separate profile. No automatic import of scripts,
+   * captures or a startup host from an existing CGTerm installation. */
+  cfg_signal_profile = 1;
+  /* Set defaults before parsing so users can override them. */
+  cfg_splash = 0;
+  cfg_zoom = 3;
+#endif
+  if (cfg_init(argv[0])) {
+    fputs("Unable to initialize the CGTerm user profile.\n", stderr);
+    return 1;
+  }
 
   /* System-wide config first (if any: /etc/cgterm.cfg, or cgterm.cfg next
    * to the executable), then the per-user file on top. Reading only one of
@@ -152,14 +201,18 @@ int main(int argc, char *argv[]) {
     cfg_resolve_bookmarkfile(bmfile, sizeof(bmfile));
     cfg_skip_cfg_bookmarks = cfg_file_exists(bmfile);
   }
-  if (cfg_file_exists(fname) && cfg_readconfig(fname) < 0) {
+  /* A shared config may contain an auto-dial host. Signal only inherits
+   * system settings when the user explicitly requests them. */
+  const char *shared = getenv("CGTERM_SIGNAL_SYSTEM_CONFIG");
+  if ((!cfg_signal_profile || (shared && !strcmp(shared, "1"))) &&
+      cfg_file_exists(fname) && cfg_readconfig(fname) < 0) {
     return(1);
   }
   cfg_skip_cfg_bookmarks = 0;
 #ifdef WINDOWS
   cfg_user_file(fname, sizeof(fname), "cgterm.cfg");
 #else
-  snprintf(fname, sizeof(fname), "%s/.cgtermrc", cfg_homedir);
+  cfg_user_file(fname, sizeof(fname), "cgtermrc");
 #endif
   if (cfg_file_exists(fname)) {
     if (cfg_readconfig(fname) < 0) {
@@ -183,6 +236,15 @@ int main(int argc, char *argv[]) {
         int port;
         if (sscanf(default_bookmarks[i], "%127[^,], %255[^,], %d", alias, host, &port) == 3) {
           cfg_append_bookmark(alias, host, port, 0);
+        }
+      }
+      if (cfg_signal_profile) {
+        for (size_t j=0;j<sizeof signal_boards/sizeof *signal_boards;++j) {
+          const char *host=signal_boards[j].host;
+          int port=signal_boards[j].port;
+          if (cfg_append_bookmark(signal_boards[j].name,host,port,signal_boards[j].profile)
+              && *signal_boards[j].software && !*cfg_get_bookmark_note(host,port) && cfg_login_state(host,port)==LOGIN_NONE)
+            cfg_set_bookmark_note(host,port,signal_boards[j].software);
         }
       }
     }
@@ -246,7 +308,7 @@ int main(int argc, char *argv[]) {
             break;
 
     case 'V':
-            puts("CGTerm " CGTERM_VERSION " - Genesis Project C64 Scene Edition");
+            puts("CGTerm " CGTERM_VERSION_LABEL " - Genesis Project C64 Scene Edition");
             return(0);
             
     case 'l':
@@ -268,8 +330,12 @@ int main(int argc, char *argv[]) {
   if (crc_init()) {
     return(14);
   }
+#ifdef CGTERM_ORBIT
+  orbit_enabled = 1;
+  orbit_init();
+#endif
   gfx_status_enable(cfg_statusline);
-  if (gfx_init(cfg_fullscreen, "CGTerm")) {
+  if (gfx_init(cfg_fullscreen, orbit_enabled ? "CGTerm Signal Beta" : "CGTerm")) {
       printf("Killing because of GFX");
       return(15);
   }
@@ -283,32 +349,11 @@ int main(int argc, char *argv[]) {
     /* termmode = ansi in the config: set up the CP437 font, 80 columns and
      * the colour tables now; enter_ansi_mode() only ran from the menu. */
     gfx_set_columns(80);
+    cfg_display = DOS_ANSI;
     ansi_init();
   }
-  /* Initialize audio: try SDL_mixer first (supports XM music + WAV),
-   * fall back to raw SDL audio if SDL_mixer not available */
-  if (cfg_sound) {
-    music_preload_mikmod();
-    if (music_init() == 0) {
-      music_set_volume(cfg_musicvolume);   /* the saved volume, from the first note */
-      /* SDL_mixer handles audio — load bell as SFX chunk */
-      path_build_asset(fname, sizeof(fname), "bell.wav");
-      sound_bell = music_load_sfx(fname);
-      if (sound_bell < 0) {
-        printf("Couldn't load %s\n", fname);
-      }
-      /* Redirect sound_play_sample to use SDL_mixer */
-      sound_set_sfx_hook(&music_play_sfx);
-    } else if (sound_init() == 0) {
-      path_build_asset(fname, sizeof(fname), "bell.wav");
-      if ((sound_bell = sound_load_sample(fname)) < 0) {
-        printf("Couldn't load %s\n", fname);
-        return(19);
-      }
-    } else {
-      printf("Sound init failed, sound disabled\n");
-    }
-  }
+  if (cfg_sound && !music_init_terminal(cfg_musicvolume))
+    printf("Sound init failed, sound disabled\n");
 
   /* Splash screen — covers entire CGTerm window */
   if (cfg_splash) {
@@ -368,7 +413,13 @@ int main(int argc, char *argv[]) {
   /* Show startup background:
    * PETSCII: background.seq → background_40.bmp → built-in banner
    * ANSI:    background.ans → background_80.bmp → black */
-  gfx_show_startup_bg();
+  if (!orbit_enabled) gfx_show_startup_bg();
+  else {
+    gfx_bgcolor(0);
+    ffd2(147);
+    gfx_cursor_show(1);
+    SDL_ShowCursor(SDL_ENABLE);
+  }
 
   if (argc == 0) {
 
@@ -386,7 +437,7 @@ int main(int argc, char *argv[]) {
      * SSH/stunnel tunnels) and was inconsistent with the connect dialog. */
     cfg_host = argv[0];
     if (argc == 2) {
-      long p = strtol(argv[1], (char **)NULL, 10);
+      int p = cfg_parse_port(argv[1]);
       if (p <= 0 || p > 65535) {
         printf("Invalid port: %s\n", argv[1]);
         return(1);
@@ -401,7 +452,7 @@ int main(int argc, char *argv[]) {
 
   }
 
-  if (cfg_host) {
+  if (cfg_host && *cfg_host) {
     if (modem_connect(cfg_host, cfg_port, &print_net_status)) {
       term_msg(0, "Connect failed.");
       gfx_vbl();
@@ -431,7 +482,13 @@ int main(int argc, char *argv[]) {
   }
 
 
+  if (cfg_signal_profile && !cfg_migrate_logins())
+    menu_draw_message_timed("Legacy login disabled. Check plaintext notes (Auto-login).", 5000);
+  if (orbit_enabled && !cfg_host) orbit_show();
+
   for (;;) {
+    int private_input = 0;
+    if (orbit_enabled) orbit_back_tick();
 
     if (timer_get_ticks() > lastvbl + 20) {
       if (timer_get_ticks() > lastvbl + 40) {
@@ -439,10 +496,16 @@ int main(int argc, char *argv[]) {
       } else {
 	lastvbl += 20;
       }
+      if (orbit_enabled) {
+        tabs_poll();
+        orbit_radio_tick();
+        orbit_first_screen(-1, timer_get_ticks());
+      }
       session_status_tick();
       gfx_vbl();
     }
     if (kbd_focus == FOCUS_TERM) {
+      if (login_active() && session_capture_active()) session_capture_close();
       login_tick(-1);   /* advance a running auto-login script (timeouts, sends) */
     }
 
@@ -473,7 +536,12 @@ int main(int argc, char *argv[]) {
       unsigned int pace = cfg_senddelay > 8 ? (unsigned int)cfg_senddelay : 8;
       if (timer_get_ticks() > lastsend + pace) {
         int pb = clipboard_paste_byte();
-        if (pb > 0) k = (unsigned char)pb;
+        if (pb > 0) {
+          k = cfg_display == ATARI_800 && pb == 13 ? 0x9b : (unsigned char)pb;
+          /* Snapshot this before net_send can abort a script on disconnect.
+           * Never put scripted credentials on screen or in a capture. */
+          private_input = login_active();
+        }
       }
     }
 
@@ -483,14 +551,7 @@ int main(int argc, char *argv[]) {
        * When any menu/dialog is active, let bytes accumulate in the TCP buffer.
        * Transfer protocols (Punter, etc.) need to read these bytes directly.
        * If we consume them here via ffd2(), protocol handshake data is lost. */
-      if (cfg_recvdelay) {
-	if (timer_get_ticks() > lastrecv + cfg_recvdelay) {
-	  lastrecv = timer_get_ticks();
-	  c = net_receive();
-	}
-      } else {
-	c = net_receive();
-      }
+      c = paced_receive();
     }
 
     /* a failed send (net_write) disconnects without a -2 from net_receive():
@@ -526,7 +587,7 @@ int main(int argc, char *argv[]) {
 	if (k == 13 && sendcrlf) {
 	  net_send(10);
 	}
-	if (cfg_localecho) {
+	if (cfg_localecho && !private_input) {
 	  if (cfg_termmode == 1) {
 	    ansi_out(k);
 	    if (k == 13) ansi_out(10);
@@ -548,7 +609,8 @@ int main(int argc, char *argv[]) {
 	} else {
 	  ffd2(c);
 	}
-	session_capture_byte(c);
+        if (orbit_enabled) orbit_first_screen(c, timer_get_ticks());
+	if (!login_active()) session_capture_byte(c);
 	login_tick(c);
       }
 

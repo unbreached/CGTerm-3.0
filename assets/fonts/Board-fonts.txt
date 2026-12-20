@@ -1,0 +1,28 @@
+CGTerm bitmap atlas (boards.bmp), compiled with tools/build_board_type.py.
+Each set retains its source terms.
+
+IBM PC glyphs rendered from VileR's Ultimate Oldschool PC Font Pack v2.2.
+https://int10h.org/oldschool-pc-fonts/download/oldschool_pc_font_pack_v2.2_win.zip
+Save as pc.zip. The CP437 subset is converted to native bitmap cells.
+Those adaptations are offered under CC BY-SA 4.0, see PC-fonts-license.txt.
+The IBM EGA 8x8 strike is used for VGA 80x50 text mode.
+
+C64 Pro Mono from Style, https://style64.org/c64-truetype
+Rendered at 8 pixels from the bundled typeface using its two screen-code
+ranges. See C64_TrueType_v1.2.1-STYLE/license.txt.
+
+Amiga bitmap fonts by dMG, via https://github.com/ansilove/libansilove
+f50220ebb8bcfbe932dff0503a5134758a1864f0, src/fonts/font_amiga_*.h.
+Every other row of the 16-line versions is used. See AnsiLove-license.txt.
+
+The beta uses compatible Atari glyphs adapted from VileR's VGA 8x16 and
+EGA 8x8 strikes under CC BY-SA 4.0. The ATASCII page adds a graphics
+mapping and inverse video. Extended ST and graphics symbols can differ
+from original hardware. See PC-fonts-license.txt.
+
+Optional local inputs for --local-atari are excluded from public builds.
+Atari ST System and ATASCII bitmap data from
+https://github.com/mkrueger/icy_tools/tree/ed19563bbc8e571f05024d9b24c43a5905a8f771/crates/icy_engine/data/fonts/Atari
+atari-st-8x8.psf, atari-st-8x16.psf and Atari_ATASCII.psf.
+Original ST data identified there as the TOS system fonts.
+No separate grant for the original Atari typefaces was identified.

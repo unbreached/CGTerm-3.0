@@ -6,8 +6,23 @@ binary packages also contain the libraries, fonts and media listed here.
 Each stays under its own licence. Where a package bundles a library, the
 library's own licence text is in the "licenses" folder of that package.
 
+MP3 decoding on all platforms
+-----------------------------
+
+  dr_mp3 0.7.4 by David Reid, based on minimp3.
+  Public domain or MIT-0. The source and full terms are in src/vendor/dr_mp3.h.
+  https://github.com/mackron/dr_libs/tree/aec2dd20667f54acfdb66031217df6d240f56c52
+
+  CGTerm BBS Radio plays the public Zelerk Chiptune stream on request.
+  Music is streamed from the station. No radio recordings are bundled.
+  https://radio.zelerk.com/public/chiptune
+
 Libraries in the Windows package (CGTerm-3.0-win32.zip)
 -------------------------------------------------------
+
+  libcurl 8.24.0, linked statically with Windows Schannel
+      curl licence (licenses/curl-COPYING.txt)
+      https://curl.se/download/curl-8.24.0.tar.xz
 
   SDL 1.2.15 (SDL.dll)
       GNU Lesser General Public License 2.1
@@ -48,14 +63,15 @@ Libraries in the macOS package (CGTerm-3.0-macos.zip)
       BSD 3-Clause, Xiph.Org Foundation
       https://xiph.org/
 
-These are the unmodified Homebrew builds, bundled as separate .dylib
+The TLS and keychain features use system libcurl and Security.framework.
+The other dependencies are Homebrew builds, bundled as separate .dylib
 files inside CGTerm.app/Contents/libs.
 
 Linux / source builds
 ---------------------
 
 Nothing is bundled. CGTerm links against the SDL 1.2 (or sdl12-compat)
-and libopenmpt packages of your distribution.
+and the libopenmpt, libcurl and libsecret packages of your distribution.
 
 Fonts and media
 ---------------

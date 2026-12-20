@@ -2,6 +2,53 @@
   CGTERM 3.0 - HELP
   =================
 
+  SIGNAL DESKTOP
+  --------------
+  Esc opens Signal. Tab changes view.
+  Esc goes back or clears a search.
+  F12 opens Terminal from the desktop.
+  Esc then ? opens the Signal guide.
+  On Macs, Cmd works for Ctrl below.
+  Left/right changes directory tabs.
+  [+] or Ctrl+N adds a board. Choose
+  a platform and bitmap profile.
+  Ctrl+D toggles the favorite floppy.
+  Ctrl+E notes, Ctrl+Enter saves.
+  F3 edits or saves a recent call.
+  F6 thumbnail       F9 auto-login
+  Tools has Quick dial. F10 opens it.
+  F2 dials offline or disconnects.
+  F4 transfer        F5 settings
+  F7 files and disks F8 classic menu
+  PgUp/PgDn changes categories under
+  Tools and Settings. In Files press B
+  to browse. On a local file, F8 opens
+  VICE and F9 checks C64 Ultimate.
+  The second F9 confirms sending.
+  Devices is under Settings. Use a
+  trusted LAN for Ultimate over HTTP.
+  In Tools B opens BBS Radio. Pick
+  1 to 4, Enter plays, M mutes and
+  Esc leaves the radio running.
+
+  WHILE CONNECTED
+  Use Ctrl+Shift (Cmd+Shift on Mac)
+  with one of these keys.
+  X  Transfer        D  Disconnect
+  N  New disk image  T  Thumbnail
+  L  Load SEQ        P  Post SEQ
+  F  Fullscreen      Home  Oldest line
+  Left/right moves a tab. End goes live.
+  Ctrl+Tab changes terminal tabs.
+  Drag a tab to reorder. X closes it
+  after confirmation. + opens Boards.
+  The BPS limit is local to CGTerm.
+  The session log records terminal data.
+
+  In Files, 1/2/3 create D64/D71/D81.
+  L displays SEQ locally. P sends a file
+  after you select a posting speed.
+
   KEYBOARD SHORTCUTS
   ------------------
   ESC          Open/close menu
@@ -73,8 +120,8 @@
   _ underscore C64 left-arrow key
   Alt and Ctrl combinations come from
   the keyboard profile (ESC, K). Put
-  your own in ~/.cgterm-kbd and test
-  the keys with ESC, K, T.
+  your own in the keyboard folder.
+  Signal has Tools, Test keyboard.
 
   FILE TRANSFERS [T]
   ------------------
@@ -86,10 +133,9 @@
   W  Rainbow
   Return starts; the last choice is
   preselected, so T + Return repeats.
-  A board that starts a ZMODEM send is
-  answered automatically (Options [A]).
-  Every transfer is logged with bytes,
-  time and cps in the transfer log.
+  Auto ZMODEM prompts before accepting
+  the first offer on a connection.
+  Transfer logging is optional.
 
   During transfer:
     ESC = Cancel (asks Y/N, keeps going
@@ -111,8 +157,15 @@
 
   AUTO-LOGIN
   ----------
-  Put a line in a bookmark's notes [N]:
-    login=w:handle;s:M00P;cr;w:password;s:secret;cr
+  Select a bookmark and press F9.
+  Fill in your handle, password and the
+  two prompts used by that board.
+  Tab moves, Ctrl/Cmd+U clears a field.
+  Enter saves in your OS keyring.
+  Forget removes the stored login.
+  Capture stops before auto-login.
+  For custom scripts use F9, Script.
+    w:handle;s:M00P;cr;w:password;s:PASS;cr
   w: wait for text   s: send text
   cr send RETURN     p:N pause N ms
   The wait text is matched against the
@@ -120,7 +173,19 @@
   case codes are ignored - so on C*Base
   just wait for w:handle and w:password
   (case does not matter). Runs right after
-  you dial; ESC aborts the script.
+  you dial. ESC aborts the script.
+  F9, Forget removes the login.
+  F9, Restore retries migration.
+
+  CONNECTION PRIVACY
+  ------------------
+  Use tls://host:port on boards that
+  offer direct TLS. In bookmarks enter
+  tls://host and set the port separately.
+  Plain TCP exposes everything you send.
+  Answer Y to send a saved login anyway.
+  N, Enter or Esc leaves you connected
+  without sending the saved login.
 
   MACROS
   ------
@@ -182,9 +247,9 @@
   --------------------------
   Start with  cgterm -b  (or debug = yes
   in the config), repeat the transfer and
-  send ~/.cgterm-debug.log to the sysop or
-  the GitHub issue: it holds every byte
-  sent (T) and received (R) with timing.
+  keep the raw debug log private. It
+  can contain logins and private text.
+  Remove secrets before sharing excerpts.
 
   TIPS
   ----
@@ -194,8 +259,10 @@
   - Settings are saved automatically
   - Use [J] Set Path to choose your
     warez download directory
-  - Bookmarks support ANSI/PETSCII
-    mode per BBS (edit with [E])
-  - Files: ~/.cgterm-transfers.log,
+  - Signal stores a display profile
+    for each board. Edit with F3.
+  - Signal uses ~/.cgterm-signal or
+    %APPDATA%\CGTerm Signal on Windows.
+  - Classic files: ~/.cgterm-transfers.log,
     ~/.cgterm-history, ~/.cgterm-notes
     (Windows: %APPDATA%\CGTerm)

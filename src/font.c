@@ -65,6 +65,7 @@ Font *font_load_font(const char *filename, int charw, int charh, int fontw, int 
   SDL_FreeSurface(fontsurface);
 
   if ((font = malloc(sizeof *font)) == NULL) {
+    SDL_FreeSurface(tempsurface);
     return(NULL);
   }
   /*

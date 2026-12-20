@@ -30,4 +30,45 @@ static int file_replace(const char *tmpname, const char *name) {
 }
 #endif
 
+#include <stdlib.h>
+#if defined(WINDOWS) || defined(__WIN32__)
+#include <errno.h>
+#include <fcntl.h>
+#include <sys/stat.h>
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
+
+/* Use a fresh file in the destination directory for every rewrite.
+ * Never truncate a pre-existing .tmp file, including another instance's. */
+static FILE *open_replacement_mode(const char *path, char *temp, size_t size, int binary) {
+  FILE *out;
+  int fd, n;
+#if defined(WINDOWS) || defined(__WIN32__)
+  unsigned int attempt;
+  for (attempt = 0; attempt < 32; attempt++) {
+    n = snprintf(temp, size, "%s.%lu.%u.tmp", path, (unsigned long)GetCurrentProcessId(), attempt);
+    if (n < 0 || (size_t)n >= size) return NULL;
+    fd = _open(temp, _O_WRONLY | _O_CREAT | _O_EXCL | (binary ? _O_BINARY : _O_TEXT) | _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+    if (fd >= 0) break;
+    if (errno != EEXIST) return NULL;
+  }
+  if (fd < 0) return NULL;
+  out = _fdopen(fd, binary ? "wb" : "w");
+  if (!out) _close(fd);
+#else
+  n = snprintf(temp, size, "%s.XXXXXX", path);
+  if (n < 0 || (size_t)n >= size || (fd = mkstemp(temp)) < 0) return NULL;
+  out = fdopen(fd, binary ? "wb" : "w");
+  if (!out) close(fd);
+#endif
+  if (!out) remove(temp);
+  return out;
+}
+
+static inline FILE *open_replacement(const char *path, char *temp, size_t size) {
+  return open_replacement_mode(path, temp, size, 0);
+}
+
 #endif

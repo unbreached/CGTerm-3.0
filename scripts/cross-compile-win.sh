@@ -98,7 +98,7 @@ HARDEN_LDFLAGS="-Wl,--dynamicbase -Wl,--nxcompat"
 if [ "$(i686-w64-mingw32-gcc -print-file-name=libssp.a)" != "libssp.a" ]; then
     HARDEN_LDFLAGS="$HARDEN_LDFLAGS -Wl,-Bstatic -lssp -Wl,-Bdynamic"
 fi
-CFLAGS="-O2 -Wall $HARDEN_CFLAGS -DWINDOWS -I$SDL_DIR/include/SDL -I$ROOT_DIR/src"
+CFLAGS="-O2 -Wall -ffile-prefix-map=$ROOT_DIR=. $HARDEN_CFLAGS -DWINDOWS -I$SDL_DIR/include/SDL -I$ROOT_DIR/src"
 LDFLAGS="-static-libgcc -L$SDL_DIR/lib -lmingw32 -lSDL -lws2_32 -lm -mwindows $HARDEN_LDFLAGS"
 
 # Add SDL_mixer if available (VC package: lib/x86/SDL_mixer.lib, include/SDL_mixer.h)
@@ -106,11 +106,15 @@ if [ "$HAVE_SDL_MIXER" = "1" ]; then
     CFLAGS="$CFLAGS -DHAVE_SDL_MIXER -I$SDL_MIXER_DIR/include"
     LDFLAGS="-static-libgcc -L$SDL_DIR/lib -L$SDL_MIXER_DIR/lib/x86 -lmingw32 -lSDL -lSDL_mixer -lws2_32 -lm -mwindows $HARDEN_LDFLAGS"
 fi
+bash "$ROOT_DIR/scripts/build-curl-win.sh"
+CURL_DIR="$DEPS_DIR/curl-static"
+CFLAGS="$CFLAGS -DCURL_STATICLIB -DCGTERM_CURL_NO_PROXY -I$CURL_DIR/include"
+LDFLAGS="$LDFLAGS -L$CURL_DIR/lib -lcurl -lbcrypt -lcrypt32 -lsecur32 -lws2_32 -liphlpapi -ladvapi32"
 OBJDIR="$ROOT_DIR/build/obj-win32"
 SRCDIR="$ROOT_DIR/src"
 
-COMMON="kernal gfx net config paths keyboard menu font timer crc sound macro ui clipboard modem music music_preload ansi cp437font login"
-TERM="xfer xmodem punter rainbow zmodem diskimage dir fileselector session ui_term"
+COMMON="vault kernal gfx net config paths keyboard menu font timer crc sound macro ui clipboard modem modem_audio radio music music_preload ansi cp437font login"
+TERM="ultimate ultimate_ident vice thumbnail signal_forms signal_scene signal_draw board_tabs orbit xfer xmodem punter rainbow zmodem diskimage dir fileselector session ui_term"
 
 # Compile common objects
 echo "[*] Compiling common sources..."
@@ -136,6 +140,12 @@ for src in $COMMON $TERM; do
     OBJS="$OBJS $OBJDIR/$src.o"
 done
 $CC -o "$DIST_DIR/cgterm.exe" "$OBJDIR/winmain.o" "$OBJDIR/cgterm.o" $OBJS $LDFLAGS
+
+# Signal shares the engine but uses its own profile, entry point and icon.
+echo "[*] Linking cgterm-signal.exe..."
+(cd "$ROOT_DIR" && i686-w64-mingw32-windres scripts/signal.rc -O coff -o "$OBJDIR/signal-icon.o")
+$CC $CFLAGS -DCGTERM_ORBIT -c "$SRCDIR/cgterm.c" -o "$OBJDIR/cgterm-signal.o"
+$CC -o "$DIST_DIR/cgterm-signal.exe" "$OBJDIR/winmain.o" "$OBJDIR/cgterm-signal.o" "$OBJDIR/signal-icon.o" $OBJS $LDFLAGS
 
 # Compile and link cgchat
 echo "[*] Linking cgchat.exe..."
@@ -178,13 +188,14 @@ if [ "$HAVE_SDL_MIXER" = "1" ]; then
         fi
     done
 fi
-rsync -a --exclude='._*' --exclude='.DS_Store' --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' --exclude='*.icns' --exclude='C64_TrueType_v1.2.1-STYLE/test' --exclude='*.eot' --exclude='*.woff' --exclude='*.woff2' "$ROOT_DIR/assets/" "$DIST_DIR/assets/"
+rsync -a --exclude='._*' --exclude='.DS_Store' --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' --exclude='*.icns' --exclude='*.ico' --exclude='*.svg' --exclude='C64_TrueType_v1.2.1-STYLE/test' --exclude='*.eot' --exclude='*.woff' --exclude='*.woff2' "$ROOT_DIR/assets/" "$DIST_DIR/assets/"
 cp "$ROOT_DIR/README" "$DIST_DIR/"
 cp "$ROOT_DIR/INSTALL" "$DIST_DIR/"
 
 # Licence texts: ours, the notices file, and the ones that came with the
 # bundled DLLs (SDL is LGPL and must travel with its licence).
 mkdir -p "$DIST_DIR/licenses"
+cp "$CURL_DIR/COPYING" "$DIST_DIR/licenses/curl-COPYING.txt"
 cp "$ROOT_DIR/LICENSE" "$DIST_DIR/licenses/CGTerm-LICENSE.txt"
 cp "$ROOT_DIR/THIRD-PARTY-NOTICES.txt" "$DIST_DIR/licenses/"
 cp "$SDL_DIR/COPYING" "$DIST_DIR/licenses/SDL-COPYING.txt"
@@ -208,6 +219,7 @@ cp "$ROOT_DIR/scripts/cgterm-default.cfg" "$DIST_DIR/cgterm.cfg"
 # Strip binaries
 echo "[*] Stripping binaries..."
 i686-w64-mingw32-strip "$DIST_DIR/cgterm.exe"
+i686-w64-mingw32-strip "$DIST_DIR/cgterm-signal.exe"
 i686-w64-mingw32-strip "$DIST_DIR/cgchat.exe"
 i686-w64-mingw32-strip "$DIST_DIR/cgedit.exe"
 

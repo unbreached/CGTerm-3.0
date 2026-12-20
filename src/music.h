@@ -1,5 +1,6 @@
 void music_preload_mikmod(void);
 int music_init(void);
+int music_init_terminal(int volume);
 int music_play(const char *filename);
 void music_stop(void);
 void music_set_volume(int vol);  /* 0-128 */

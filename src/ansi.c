@@ -46,14 +46,66 @@ enum ansi_state {
 #define ANSI_MAX_PARAMS 16
 #define ANSI_STRING_LIMIT 4096   /* give up on an unterminated OSC/DCS after this */
 
-static enum ansi_state state;
-static int params[ANSI_MAX_PARAMS];   /* 38;2;r;g;b;48;2;r;g;b needs 10 */
-static int param_count;
-static int current_param;
-static int csi_prefix;      /* 0 or the private marker: '?', '=', '>', '<' */
-static int csi_inter;       /* intermediate byte inside CSI (e.g. '!' in ESC[!p), 0 if none */
-static int esc_inter;       /* intermediate byte after ESC, e.g. '(' for charset selection */
-static int string_len;      /* bytes consumed inside ANSI_STRING */
+#include "tab_limits.h"
+typedef struct {
+  enum ansi_state state;
+  int params[ANSI_MAX_PARAMS];   /* 38;2;r;g;b;48;2;r;g;b needs 10 */
+  int param_count;
+  int current_param;
+  int csi_prefix;      /* 0 or the private marker: '?', '=', '>', '<' */
+  int csi_inter;       /* intermediate byte inside CSI (e.g. '!' in ESC[!p), 0 if none */
+  int esc_inter;       /* intermediate byte after ESC, e.g. '(' for charset selection */
+  int string_len;      /* bytes consumed inside ANSI_STRING */
+
+  /* SGR attribute state. fg/bg index is 0-7 for a colour chosen with 30-37 /
+   * 40-47 (so bold / blink can re-derive the bright variant later), or -1 when
+   * the colour came from 90-97, 100-107, 38;5, 48;5, 38;2 or 48;2 and is final. */
+  int ansi_bold;
+  int ansi_blink;         /* SGR 5: rendered as bright background (iCE colours) */
+  int ansi_rvs;           /* SGR 7 reverse video active */
+  int ansi_fg_index;
+  int ansi_bg_index;
+  unsigned char ansi_cur_fg;  /* C64/VGA palette index */
+  unsigned char ansi_cur_bg;
+
+  /* Terminal modes */
+  int autowrap;       /* DECAWM (ESC[?7h / ESC[?7l) */
+  int wrap_pending;       /* VT "last column" state: a glyph was written in
+                                  * the last column; the wrap happens only when
+                                  * the next printable character arrives. */
+  int origin_mode;        /* DECOM (ESC[?6h): CUP/home are relative to the region */
+  int alt_screen;         /* ESC[?1049h / ESC[?47h active */
+  int g0_graphics;        /* ESC ( 0 selected the DEC line-drawing set for G0 */
+
+  int saved_x, saved_y;            /* ESC[s / ESC[u (SCOSC/SCORC) */
+  unsigned char ata_escape, ata_tabs[80];
+  int scroll_top, scroll_bottom;  /* DECSTBM scroll region, 0-based inclusive */
+
+  /* DECSC / DECRC (ESC 7 / ESC 8): cursor, attributes, charset and wrap state */
+  struct {
+    int valid;
+    int x, y;
+    int bold, blink, rvs, fg_index, bg_index;
+    unsigned char fg, bg;
+    int graphics, wrap, origin;
+  } dec_saved;
+} AnsiTerminal;
+static AnsiTerminal terminals[MAX_BOARD_TABS] = {
+  { .ansi_fg_index = 7, .ansi_cur_fg = COLOR_LTGRAY, .autowrap = 1, .scroll_bottom = 24 }
+};
+static AnsiTerminal *vt = terminals;
+
+void ansi_select_tab(int slot, int fresh) {
+  if ((unsigned)slot >= MAX_BOARD_TABS) return;
+  vt = &terminals[slot];
+  if (fresh) {
+    memset(vt, 0, sizeof *vt);
+    vt->ansi_fg_index = 7;
+    vt->ansi_cur_fg = COLOR_LTGRAY;
+    vt->autowrap = 1;
+    vt->scroll_bottom = 24;
+  }
+}
 
 /* ANSI base colors (30-37 / 40-47) -> C64 palette slot indices */
 static const unsigned char ansi_color_map[8] = {
@@ -79,38 +131,6 @@ static const unsigned char ansi_bold_map[8] = {
   COLOR_WHITE     /* 37+bold: bright white */
 };
 
-/* SGR attribute state. fg/bg index is 0-7 for a colour chosen with 30-37 /
- * 40-47 (so bold / blink can re-derive the bright variant later), or -1 when
- * the colour came from 90-97, 100-107, 38;5, 48;5, 38;2 or 48;2 and is final. */
-static int ansi_bold;
-static int ansi_blink;         /* SGR 5: rendered as bright background (iCE colours) */
-static int ansi_rvs;           /* SGR 7 reverse video active */
-static int ansi_fg_index = 7;
-static int ansi_bg_index = 0;
-static unsigned char ansi_cur_fg = COLOR_LTGRAY;  /* C64/VGA palette index */
-static unsigned char ansi_cur_bg = 0;
-
-/* Terminal modes */
-static int autowrap = 1;       /* DECAWM (ESC[?7h / ESC[?7l) */
-static int wrap_pending;       /* VT "last column" state: a glyph was written in
-                                * the last column; the wrap happens only when
-                                * the next printable character arrives. */
-static int origin_mode;        /* DECOM (ESC[?6h): CUP/home are relative to the region */
-static int alt_screen;         /* ESC[?1049h / ESC[?47h active */
-static int g0_graphics;        /* ESC ( 0 selected the DEC line-drawing set for G0 */
-
-static int saved_x = 0, saved_y = 0;            /* ESC[s / ESC[u (SCOSC/SCORC) */
-static int scroll_top = 0, scroll_bottom = 24;  /* DECSTBM scroll region, 0-based inclusive */
-
-/* DECSC / DECRC (ESC 7 / ESC 8): cursor, attributes, charset and wrap state */
-static struct {
-  int valid;
-  int x, y;
-  int bold, blink, rvs, fg_index, bg_index;
-  unsigned char fg, bg;
-  int graphics, wrap, origin;
-} dec_saved;
-
 /* 256-colour palette index -> one of our 16 palette slots */
 static unsigned char color256_to_16[256];
 
@@ -121,11 +141,11 @@ static unsigned char color256_to_16[256];
  * selecting glyph+128: the CP437 font is byte-ordered, so 'A'+128 is a
  * box-drawing character, which is what SGR 7 used to show. */
 static unsigned char ansi_eff_fg(void) {
-  return ansi_rvs ? ansi_cur_bg : ansi_cur_fg;
+  return vt->ansi_rvs ? vt->ansi_cur_bg : vt->ansi_cur_fg;
 }
 
 static unsigned char ansi_eff_bg(void) {
-  return ansi_rvs ? ansi_cur_fg : ansi_cur_bg;
+  return vt->ansi_rvs ? vt->ansi_cur_fg : vt->ansi_cur_bg;
 }
 
 static void ansi_apply_colors(void) {
@@ -135,8 +155,8 @@ static void ansi_apply_colors(void) {
 
 /* Re-derive the palette colour of an indexed (30-37) foreground from bold */
 static void ansi_update_fg(void) {
-  if (ansi_fg_index >= 0) {
-    ansi_cur_fg = ansi_bold ? ansi_bold_map[ansi_fg_index] : ansi_color_map[ansi_fg_index];
+  if (vt->ansi_fg_index >= 0) {
+    vt->ansi_cur_fg = vt->ansi_bold ? ansi_bold_map[vt->ansi_fg_index] : ansi_color_map[vt->ansi_fg_index];
   }
   ansi_apply_colors();
 }
@@ -144,32 +164,32 @@ static void ansi_update_fg(void) {
 /* Re-derive the palette colour of an indexed (40-47) background from blink:
  * BBS art uses SGR 5 as "bright background" (iCE colours) rather than blinking. */
 static void ansi_update_bg(void) {
-  if (ansi_bg_index >= 0) {
-    ansi_cur_bg = ansi_blink ? ansi_bold_map[ansi_bg_index] : ansi_color_map[ansi_bg_index];
+  if (vt->ansi_bg_index >= 0) {
+    vt->ansi_cur_bg = vt->ansi_blink ? ansi_bold_map[vt->ansi_bg_index] : ansi_color_map[vt->ansi_bg_index];
   }
   ansi_apply_colors();
 }
 
 static void ansi_set_fg_direct(unsigned char c) {
-  ansi_fg_index = -1;
-  ansi_cur_fg = c;
+  vt->ansi_fg_index = -1;
+  vt->ansi_cur_fg = c;
   ansi_apply_colors();
 }
 
 static void ansi_set_bg_direct(unsigned char c) {
-  ansi_bg_index = -1;
-  ansi_cur_bg = c;
+  vt->ansi_bg_index = -1;
+  vt->ansi_cur_bg = c;
   ansi_apply_colors();
 }
 
 static void ansi_sgr_reset(void) {
-  ansi_bold = 0;
-  ansi_blink = 0;
-  ansi_rvs = 0;
-  ansi_fg_index = 7;
-  ansi_bg_index = 0;
-  ansi_cur_fg = COLOR_LTGRAY;
-  ansi_cur_bg = 0;
+  vt->ansi_bold = 0;
+  vt->ansi_blink = 0;
+  vt->ansi_rvs = 0;
+  vt->ansi_fg_index = 7;
+  vt->ansi_bg_index = 0;
+  vt->ansi_cur_fg = COLOR_LTGRAY;
+  vt->ansi_cur_bg = 0;
   ansi_apply_colors();
 }
 
@@ -232,7 +252,7 @@ static void ansi_build_color_table(void) {
 /* Every explicit cursor placement clears the pending-wrap state (VT100:
  * "the wrap flag is reset by any cursor movement"). */
 static void ansi_move(int x, int y) {
-  wrap_pending = 0;
+  vt->wrap_pending = 0;
   if (x < 0) x = 0; else if (x >= cfg_columns) x = cfg_columns - 1;
   if (y < 0) y = 0; else if (y >= cfg_rows) y = cfg_rows - 1;
   gfx_setcursxy(x, y);
@@ -240,11 +260,11 @@ static void ansi_move(int x, int y) {
 
 /* Home position: row 0, or the top of the region in origin mode */
 static void ansi_home(void) {
-  ansi_move(0, origin_mode ? scroll_top : 0);
+  ansi_move(0, vt->origin_mode ? vt->scroll_top : 0);
 }
 
 static int ansi_region_is_full_screen(void) {
-  return scroll_top == 0 && scroll_bottom == cfg_rows - 1;
+  return vt->scroll_top == 0 && vt->scroll_bottom == cfg_rows - 1;
 }
 
 /* Scroll the region up by n. When the region is the whole screen the line
@@ -261,22 +281,22 @@ static void ansi_scroll_up(int n) {
       gfx_fill_cells(0, cfg_rows - 1, cfg_columns, ansi_eff_fg(), ansi_eff_bg());
     }
   } else {
-    gfx_scroll_region(scroll_top, scroll_bottom, n, ansi_eff_fg(), ansi_eff_bg());
+    gfx_scroll_region(vt->scroll_top, vt->scroll_bottom, n, ansi_eff_fg(), ansi_eff_bg());
   }
 }
 
 /* Scroll the region down by n (SD, RI at the top margin, IL) */
 static void ansi_scroll_down(int n) {
   if (n <= 0) return;
-  gfx_scroll_region(scroll_top, scroll_bottom, -n, ansi_eff_fg(), ansi_eff_bg());
+  gfx_scroll_region(vt->scroll_top, vt->scroll_bottom, -n, ansi_eff_fg(), ansi_eff_bg());
 }
 
 /* IND / LF: move down one row. At the bottom margin the region scrolls;
  * below the region (cursor outside it) the cursor stops at the last screen
  * row without scrolling, as on a VT100. */
 static void ansi_index(void) {
-  wrap_pending = 0;
-  if (gfx_cursy == scroll_bottom) {
+  vt->wrap_pending = 0;
+  if (gfx_cursy == vt->scroll_bottom) {
     ansi_scroll_up(1);
   } else if (gfx_cursy < cfg_rows - 1) {
     gfx_setcursxy(gfx_cursx, gfx_cursy + 1);
@@ -285,8 +305,8 @@ static void ansi_index(void) {
 
 /* RI (ESC M): move up one row; at the top margin the region scrolls down */
 static void ansi_reverse_index(void) {
-  wrap_pending = 0;
-  if (gfx_cursy == scroll_top) {
+  vt->wrap_pending = 0;
+  if (gfx_cursy == vt->scroll_top) {
     ansi_scroll_down(1);
   } else if (gfx_cursy > 0) {
     gfx_setcursxy(gfx_cursx, gfx_cursy - 1);
@@ -360,68 +380,68 @@ static unsigned char ansi_dec_graphics(unsigned char c) {
  * row. The deferred wrap (CR + IND) happens when the next glyph arrives. With
  * auto-wrap off the cursor sticks in the last column and overwrites. */
 static void ansi_print(unsigned char glyph) {
-  if (wrap_pending) {
-    wrap_pending = 0;
+  if (vt->wrap_pending) {
+    vt->wrap_pending = 0;
     gfx_setcursxy(0, gfx_cursy);
     ansi_index();
   }
   gfx_draw_char(glyph);
   if (gfx_cursx < cfg_columns - 1) {
     gfx_setcursxy(gfx_cursx + 1, gfx_cursy);
-  } else if (autowrap) {
-    wrap_pending = 1;
+  } else if (vt->autowrap) {
+    vt->wrap_pending = 1;
   }
 }
 
 /* DECSC: save cursor position, attributes, charset and the wrap/origin flags */
 static void ansi_save_cursor(void) {
-  dec_saved.valid = 1;
-  dec_saved.x = gfx_cursx;
-  dec_saved.y = gfx_cursy;
-  dec_saved.bold = ansi_bold;
-  dec_saved.blink = ansi_blink;
-  dec_saved.rvs = ansi_rvs;
-  dec_saved.fg_index = ansi_fg_index;
-  dec_saved.bg_index = ansi_bg_index;
-  dec_saved.fg = ansi_cur_fg;
-  dec_saved.bg = ansi_cur_bg;
-  dec_saved.graphics = g0_graphics;
-  dec_saved.wrap = wrap_pending;
-  dec_saved.origin = origin_mode;
+  vt->dec_saved.valid = 1;
+  vt->dec_saved.x = gfx_cursx;
+  vt->dec_saved.y = gfx_cursy;
+  vt->dec_saved.bold = vt->ansi_bold;
+  vt->dec_saved.blink = vt->ansi_blink;
+  vt->dec_saved.rvs = vt->ansi_rvs;
+  vt->dec_saved.fg_index = vt->ansi_fg_index;
+  vt->dec_saved.bg_index = vt->ansi_bg_index;
+  vt->dec_saved.fg = vt->ansi_cur_fg;
+  vt->dec_saved.bg = vt->ansi_cur_bg;
+  vt->dec_saved.graphics = vt->g0_graphics;
+  vt->dec_saved.wrap = vt->wrap_pending;
+  vt->dec_saved.origin = vt->origin_mode;
 }
 
 /* DECRC: restore what DECSC saved; with nothing saved it homes the cursor
  * and resets attributes, as the VT spec requires. */
 static void ansi_restore_cursor(void) {
-  if (!dec_saved.valid) {
+  if (!vt->dec_saved.valid) {
     ansi_sgr_reset();
     ansi_home();
     return;
   }
-  ansi_bold = dec_saved.bold;
-  ansi_blink = dec_saved.blink;
-  ansi_rvs = dec_saved.rvs;
-  ansi_fg_index = dec_saved.fg_index;
-  ansi_bg_index = dec_saved.bg_index;
-  ansi_cur_fg = dec_saved.fg;
-  ansi_cur_bg = dec_saved.bg;
-  g0_graphics = dec_saved.graphics;
-  origin_mode = dec_saved.origin;
+  vt->ansi_bold = vt->dec_saved.bold;
+  vt->ansi_blink = vt->dec_saved.blink;
+  vt->ansi_rvs = vt->dec_saved.rvs;
+  vt->ansi_fg_index = vt->dec_saved.fg_index;
+  vt->ansi_bg_index = vt->dec_saved.bg_index;
+  vt->ansi_cur_fg = vt->dec_saved.fg;
+  vt->ansi_cur_bg = vt->dec_saved.bg;
+  vt->g0_graphics = vt->dec_saved.graphics;
+  vt->origin_mode = vt->dec_saved.origin;
   ansi_apply_colors();
-  ansi_move(dec_saved.x, dec_saved.y);
-  wrap_pending = dec_saved.wrap;
+  ansi_move(vt->dec_saved.x, vt->dec_saved.y);
+  vt->wrap_pending = vt->dec_saved.wrap;
 }
 
 /* DECSTR (ESC[!p) and the mode part of RIS: modes, region, attributes */
 static void ansi_soft_reset(void) {
-  autowrap = 1;
-  wrap_pending = 0;
-  origin_mode = 0;
-  g0_graphics = 0;
-  scroll_top = 0;
-  scroll_bottom = cfg_rows - 1;
-  dec_saved.valid = 0;
-  saved_x = saved_y = 0;
+  vt->autowrap = 1;
+  vt->wrap_pending = 0;
+  vt->origin_mode = 0;
+  vt->g0_graphics = 0;
+  vt->scroll_top = 0;
+  vt->scroll_bottom = cfg_rows - 1;
+  vt->dec_saved.valid = 0;
+  vt->saved_x = vt->saved_y = 0;
   ansi_sgr_reset();
   gfx_cursor_show(1);
 }
@@ -430,13 +450,15 @@ static void ansi_soft_reset(void) {
 /* ---- init / reset ----------------------------------------------------- */
 
 static void ansi_parser_reset(void) {
-  state = ANSI_NORMAL;
-  param_count = 0;
-  current_param = 0;
-  csi_prefix = 0;
-  csi_inter = 0;
-  esc_inter = 0;
-  string_len = 0;
+  vt->ata_escape = 0;
+  for (int i=0;i<80;i++) vt->ata_tabs[i]=i%8==0;
+  vt->state = ANSI_NORMAL;
+  vt->param_count = 0;
+  vt->current_param = 0;
+  vt->csi_prefix = 0;
+  vt->csi_inter = 0;
+  vt->esc_inter = 0;
+  vt->string_len = 0;
 }
 
 /* Reset the escape-sequence parser and the per-session modes (not colours,
@@ -445,14 +467,14 @@ static void ansi_parser_reset(void) {
  * at the start of every connection from net_connect(). */
 void ansi_reset(void) {
   ansi_parser_reset();
-  scroll_top = 0;
-  scroll_bottom = cfg_rows - 1;
-  autowrap = 1;
-  wrap_pending = 0;
-  origin_mode = 0;
-  alt_screen = 0;
-  g0_graphics = 0;
-  ansi_rvs = 0;
+  vt->scroll_top = 0;
+  vt->scroll_bottom = cfg_rows - 1;
+  vt->autowrap = 1;
+  vt->wrap_pending = 0;
+  vt->origin_mode = 0;
+  vt->alt_screen = 0;
+  vt->g0_graphics = 0;
+  vt->ansi_rvs = 0;
   ansi_apply_colors();
   gfx_cursor_show(1);
 }
@@ -461,7 +483,7 @@ void ansi_reset(void) {
 void ansi_init(void) {
   ansi_build_color_table();
   ansi_parser_reset();
-  alt_screen = 0;
+  vt->alt_screen = 0;
   ansi_soft_reset();
   gfx_setfont(2);  /* CP437 font for ANSI */
 }
@@ -469,7 +491,7 @@ void ansi_init(void) {
 /* RIS (ESC c): full reset: parser, modes, attributes, screen, cursor */
 static void ansi_hard_reset(void) {
   ansi_parser_reset();
-  alt_screen = 0;
+  vt->alt_screen = 0;
   ansi_soft_reset();
   ansi_erase_screen();
   ansi_move(0, 0);
@@ -481,27 +503,27 @@ static void ansi_hard_reset(void) {
 static void ansi_sgr(void) {
   int i;
 
-  if (param_count == 0) {
+  if (vt->param_count == 0) {
     ansi_sgr_reset();   /* ESC[m with no params = reset */
     return;
   }
 
-  for (i = 0; i < param_count; i++) {
-    int p = params[i];
+  for (i = 0; i < vt->param_count; i++) {
+    int p = vt->params[i];
 
     if (p == 0) {
       ansi_sgr_reset();
     } else if (p == 1) {
       /* Bold: bright foreground */
-      ansi_bold = 1;
+      vt->ansi_bold = 1;
       ansi_update_fg();
     } else if (p == 5 || p == 6) {
       /* Blink: BBS art convention (iCE colours) is a bright background */
-      ansi_blink = 1;
+      vt->ansi_blink = 1;
       ansi_update_bg();
     } else if (p == 7) {
       /* Reverse video */
-      ansi_rvs = 1;
+      vt->ansi_rvs = 1;
       ansi_apply_colors();
     } else if (p == 2 || p == 3 || p == 4 || p == 8 || p == 9 ||
                p == 21 || p == 23 || p == 24 || p == 28 || p == 29) {
@@ -509,51 +531,51 @@ static void ansi_sgr(void) {
        * not representable in a 16-colour cell, ignored */
     } else if (p == 22) {
       /* Normal intensity (unbold) */
-      ansi_bold = 0;
+      vt->ansi_bold = 0;
       ansi_update_fg();
     } else if (p == 25) {
       /* Blink off: back to the normal background */
-      ansi_blink = 0;
+      vt->ansi_blink = 0;
       ansi_update_bg();
     } else if (p == 27) {
       /* Reverse off */
-      ansi_rvs = 0;
+      vt->ansi_rvs = 0;
       ansi_apply_colors();
     } else if (p >= 30 && p <= 37) {
       /* Foreground color */
-      ansi_fg_index = p - 30;
+      vt->ansi_fg_index = p - 30;
       ansi_update_fg();
-    } else if (p == 38 && i + 2 < param_count && params[i+1] == 5) {
+    } else if (p == 38 && i + 2 < vt->param_count && vt->params[i+1] == 5) {
       /* 256-color foreground: ESC[38;5;Nm */
-      ansi_set_fg_direct(color256_to_16[params[i+2] & 0xFF]);
+      ansi_set_fg_direct(color256_to_16[vt->params[i+2] & 0xFF]);
       i += 2;
-    } else if (p == 38 && i + 4 < param_count && params[i+1] == 2) {
+    } else if (p == 38 && i + 4 < vt->param_count && vt->params[i+1] == 2) {
       /* truecolor foreground: ESC[38;2;r;g;bm (Mystic/Synchronet themes) */
-      ansi_set_fg_direct(ansi_rgb_to_16(params[i+2] & 0xFF, params[i+3] & 0xFF, params[i+4] & 0xFF));
+      ansi_set_fg_direct(ansi_rgb_to_16(vt->params[i+2] & 0xFF, vt->params[i+3] & 0xFF, vt->params[i+4] & 0xFF));
       i += 4;
     } else if (p == 38) {
       /* malformed 38: skip the rest, it is not safe to interpret */
       break;
     } else if (p == 39) {
       /* Default foreground */
-      ansi_fg_index = 7;
+      vt->ansi_fg_index = 7;
       ansi_update_fg();
     } else if (p >= 40 && p <= 47) {
       /* Background color */
-      ansi_bg_index = p - 40;
+      vt->ansi_bg_index = p - 40;
       ansi_update_bg();
-    } else if (p == 48 && i + 2 < param_count && params[i+1] == 5) {
+    } else if (p == 48 && i + 2 < vt->param_count && vt->params[i+1] == 5) {
       /* 256-color background: ESC[48;5;Nm */
-      ansi_set_bg_direct(color256_to_16[params[i+2] & 0xFF]);
+      ansi_set_bg_direct(color256_to_16[vt->params[i+2] & 0xFF]);
       i += 2;
-    } else if (p == 48 && i + 4 < param_count && params[i+1] == 2) {
-      ansi_set_bg_direct(ansi_rgb_to_16(params[i+2] & 0xFF, params[i+3] & 0xFF, params[i+4] & 0xFF));
+    } else if (p == 48 && i + 4 < vt->param_count && vt->params[i+1] == 2) {
+      ansi_set_bg_direct(ansi_rgb_to_16(vt->params[i+2] & 0xFF, vt->params[i+3] & 0xFF, vt->params[i+4] & 0xFF));
       i += 4;
     } else if (p == 48) {
       break;
     } else if (p == 49) {
       /* Default background */
-      ansi_bg_index = 0;
+      vt->ansi_bg_index = 0;
       ansi_update_bg();
     } else if (p >= 90 && p <= 97) {
       /* Bright foreground colors (aixterm) */
@@ -572,17 +594,17 @@ static void ansi_sgr(void) {
 static void ansi_private_mode(int set) {
   int i;
 
-  for (i = 0; i < param_count; i++) {
-    switch (params[i]) {
+  for (i = 0; i < vt->param_count; i++) {
+    switch (vt->params[i]) {
 
     case 6:   /* DECOM origin mode: cursor addressing relative to the region */
-      origin_mode = set;
+      vt->origin_mode = set;
       ansi_home();
       break;
 
     case 7:   /* DECAWM auto-wrap */
-      autowrap = set;
-      if (!set) wrap_pending = 0;
+      vt->autowrap = set;
+      if (!set) vt->wrap_pending = 0;
       break;
 
     case 25:  /* DECTCEM cursor visibility */
@@ -594,15 +616,15 @@ static void ansi_private_mode(int set) {
     case 1049:
       /* No second buffer: entering clears the screen (saving the cursor for
        * 1049), leaving clears it again and restores the cursor. */
-      if (set && !alt_screen) {
-        alt_screen = 1;
-        if (params[i] == 1049) ansi_save_cursor();
+      if (set && !vt->alt_screen) {
+        vt->alt_screen = 1;
+        if (vt->params[i] == 1049) ansi_save_cursor();
         ansi_erase_screen();
         ansi_move(0, 0);
-      } else if (!set && alt_screen) {
-        alt_screen = 0;
+      } else if (!set && vt->alt_screen) {
+        vt->alt_screen = 0;
         ansi_erase_screen();
-        if (params[i] == 1049) ansi_restore_cursor();
+        if (vt->params[i] == 1049) ansi_restore_cursor();
         else ansi_move(0, 0);
       }
       break;
@@ -621,12 +643,12 @@ static void ansi_private_mode(int set) {
 
 /* Parameter i, or def when missing or zero (ECMA-48 default handling) */
 static int ansi_param(int i, int def) {
-  return (i < param_count && params[i] > 0) ? params[i] : def;
+  return (i < vt->param_count && vt->params[i] > 0) ? vt->params[i] : def;
 }
 
 /* Parameter i as given (0 when missing), for ED/EL/DSR selectors */
 static int ansi_param_raw(int i) {
-  return (i < param_count) ? params[i] : 0;
+  return (i < vt->param_count) ? vt->params[i] : 0;
 }
 
 /* Clamp a repeat count to the terminal size so a malicious server cannot
@@ -643,8 +665,8 @@ static void ansi_dispatch(unsigned char cmd) {
 
   /* ESC[!p (DECSTR soft reset) is the only intermediate form we honour;
    * ESC[?$p, ESC[ q (DECSCUSR) and friends are consumed silently. */
-  if (csi_inter) {
-    if (csi_inter == '!' && cmd == 'p' && !csi_prefix) {
+  if (vt->csi_inter) {
+    if (vt->csi_inter == '!' && cmd == 'p' && !vt->csi_prefix) {
       ansi_soft_reset();
     }
     return;
@@ -652,8 +674,8 @@ static void ansi_dispatch(unsigned char cmd) {
 
   /* Private-marker sequences: only ESC[?...h/l mean something here.
    * ESC[=255h (SyncTERM), ESC[>c, ESC[<...: ignored safely. */
-  if (csi_prefix) {
-    if (csi_prefix == '?' && (cmd == 'h' || cmd == 'l')) {
+  if (vt->csi_prefix) {
+    if (vt->csi_prefix == '?' && (cmd == 'h' || cmd == 'l')) {
       ansi_private_mode(cmd == 'h');
     }
     return;
@@ -668,14 +690,14 @@ static void ansi_dispatch(unsigned char cmd) {
   case 'A':  /* CUU cursor up */
     n = ansi_count(0);
     row = gfx_cursy - n;
-    if (row < scroll_top && gfx_cursy >= scroll_top) row = scroll_top;
+    if (row < vt->scroll_top && gfx_cursy >= vt->scroll_top) row = vt->scroll_top;
     ansi_move(gfx_cursx, row);
     break;
 
   case 'B':  /* CUD cursor down */
     n = ansi_count(0);
     row = gfx_cursy + n;
-    if (row > scroll_bottom && gfx_cursy <= scroll_bottom) row = scroll_bottom;
+    if (row > vt->scroll_bottom && gfx_cursy <= vt->scroll_bottom) row = vt->scroll_bottom;
     ansi_move(gfx_cursx, row);
     break;
 
@@ -690,14 +712,14 @@ static void ansi_dispatch(unsigned char cmd) {
   case 'E':  /* CNL: down n rows, column 0 */
     n = ansi_count(0);
     row = gfx_cursy + n;
-    if (row > scroll_bottom && gfx_cursy <= scroll_bottom) row = scroll_bottom;
+    if (row > vt->scroll_bottom && gfx_cursy <= vt->scroll_bottom) row = vt->scroll_bottom;
     ansi_move(0, row);
     break;
 
   case 'F':  /* CPL: up n rows, column 0 */
     n = ansi_count(0);
     row = gfx_cursy - n;
-    if (row < scroll_top && gfx_cursy >= scroll_top) row = scroll_top;
+    if (row < vt->scroll_top && gfx_cursy >= vt->scroll_top) row = vt->scroll_top;
     ansi_move(0, row);
     break;
 
@@ -708,9 +730,9 @@ static void ansi_dispatch(unsigned char cmd) {
 
   case 'd':  /* VPA vertical position absolute */
     row = ansi_param(0, 1) - 1;
-    if (origin_mode) {
-      row += scroll_top;
-      if (row > scroll_bottom) row = scroll_bottom;
+    if (vt->origin_mode) {
+      row += vt->scroll_top;
+      if (row > vt->scroll_bottom) row = vt->scroll_bottom;
     }
     ansi_move(gfx_cursx, row);
     break;
@@ -719,17 +741,17 @@ static void ansi_dispatch(unsigned char cmd) {
   case 'f':  /* HVP */
     row = ansi_param(0, 1) - 1;
     col = ansi_param(1, 1) - 1;
-    if (origin_mode) {
+    if (vt->origin_mode) {
       /* DECOM: row 1 is the top of the region and the cursor cannot leave it */
-      row += scroll_top;
-      if (row > scroll_bottom) row = scroll_bottom;
+      row += vt->scroll_top;
+      if (row > vt->scroll_bottom) row = vt->scroll_bottom;
     }
     ansi_move(col, row);
     break;
 
   case 'J':  /* ED erase in display (BCE: blanks take the current background) */
     n = ansi_param_raw(0);
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     if (n == 0) {
       /* cursor to end of display */
       ansi_erase_cells(gfx_cursx, gfx_cursy, cfg_columns - gfx_cursx);
@@ -748,7 +770,7 @@ static void ansi_dispatch(unsigned char cmd) {
 
   case 'K':  /* EL erase in line (BCE) */
     n = ansi_param_raw(0);
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     if (n == 0) {
       ansi_erase_cells(gfx_cursx, gfx_cursy, cfg_columns - gfx_cursx);
     } else if (n == 1) {
@@ -759,40 +781,40 @@ static void ansi_dispatch(unsigned char cmd) {
     break;
 
   case '@':  /* ICH insert blank characters at the cursor */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     gfx_insert_cells(gfx_cursx, gfx_cursy, ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
     break;
 
   case 'P':  /* DCH delete characters at the cursor */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     gfx_delete_cells(gfx_cursx, gfx_cursy, ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
     break;
 
   case 'X':  /* ECH erase characters at the cursor (no shifting) */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     ansi_erase_cells(gfx_cursx, gfx_cursy, ansi_count(0));
     break;
 
   case 'L':  /* IL insert lines: rows from the cursor to the region bottom move down */
     /* Per VT spec IL/DL are no-ops when the cursor is outside the scroll region */
-    wrap_pending = 0;
-    if (gfx_cursy < scroll_top || gfx_cursy > scroll_bottom) break;
-    gfx_scroll_region(gfx_cursy, scroll_bottom, -ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
+    vt->wrap_pending = 0;
+    if (gfx_cursy < vt->scroll_top || gfx_cursy > vt->scroll_bottom) break;
+    gfx_scroll_region(gfx_cursy, vt->scroll_bottom, -ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
     break;
 
   case 'M':  /* DL delete lines: rows below the cursor move up, blanks enter at the region bottom */
-    wrap_pending = 0;
-    if (gfx_cursy < scroll_top || gfx_cursy > scroll_bottom) break;
-    gfx_scroll_region(gfx_cursy, scroll_bottom, ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
+    vt->wrap_pending = 0;
+    if (gfx_cursy < vt->scroll_top || gfx_cursy > vt->scroll_bottom) break;
+    gfx_scroll_region(gfx_cursy, vt->scroll_bottom, ansi_count(0), ansi_eff_fg(), ansi_eff_bg());
     break;
 
   case 'S':  /* SU scroll up: content moves up inside the region */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     ansi_scroll_up(ansi_count(0));
     break;
 
   case 'T':  /* SD scroll down: content moves down inside the region */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     ansi_scroll_down(ansi_count(0));
     break;
 
@@ -811,7 +833,7 @@ static void ansi_dispatch(unsigned char cmd) {
        * Synchronet sends ESC[255;255H ESC[6n to measure the screen. */
       char response[32];
       row = gfx_cursy + 1;
-      if (origin_mode) row -= scroll_top;
+      if (vt->origin_mode) row -= vt->scroll_top;
       snprintf(response, sizeof(response), "\033[%d;%dR", row, gfx_cursx + 1);
       ansi_send_reply((const unsigned char *)response);
     } else if (n == 5) {
@@ -824,23 +846,23 @@ static void ansi_dispatch(unsigned char cmd) {
     /* ESC[r, ESC[0;0r and any invalid pair (top >= bottom) select the full
      * screen. A one-row region is not allowed by the VT spec. The cursor
      * moves home afterwards, as on a real VT100. */
-    scroll_top = ansi_param(0, 1) - 1;
-    scroll_bottom = ansi_param(1, cfg_rows) - 1;
-    if (scroll_bottom > cfg_rows - 1) scroll_bottom = cfg_rows - 1;
-    if (scroll_top < 0 || scroll_top >= scroll_bottom) {
-      scroll_top = 0;
-      scroll_bottom = cfg_rows - 1;
+    vt->scroll_top = ansi_param(0, 1) - 1;
+    vt->scroll_bottom = ansi_param(1, cfg_rows) - 1;
+    if (vt->scroll_bottom > cfg_rows - 1) vt->scroll_bottom = cfg_rows - 1;
+    if (vt->scroll_top < 0 || vt->scroll_top >= vt->scroll_bottom) {
+      vt->scroll_top = 0;
+      vt->scroll_bottom = cfg_rows - 1;
     }
     ansi_home();
     break;
 
   case 's':  /* SCOSC save cursor position (ANSI.SYS) */
-    saved_x = gfx_cursx;
-    saved_y = gfx_cursy;
+    vt->saved_x = gfx_cursx;
+    vt->saved_y = gfx_cursy;
     break;
 
   case 'u':  /* SCORC restore cursor position */
-    ansi_move(saved_x, saved_y);
+    ansi_move(vt->saved_x, vt->saved_y);
     break;
 
   case 'c':  /* DA device attributes */
@@ -869,7 +891,7 @@ static int ansi_control(unsigned char byte) {
     sound_play_sample(sound_bell);
     return 1;
   case 8:    /* BS: never wraps to the previous line in ANSI; clears pending wrap */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     if (gfx_cursx > 0) gfx_setcursxy(gfx_cursx - 1, gfx_cursy);
     return 1;
   case 9: {  /* HT: next 8-column tab stop, stopping at the right margin */
@@ -887,12 +909,12 @@ static int ansi_control(unsigned char byte) {
     ansi_move(0, 0);
     return 1;
   case 13:   /* CR */
-    wrap_pending = 0;
+    vt->wrap_pending = 0;
     gfx_setcursxy(0, gfx_cursy);
     return 1;
   case 27:   /* ESC: start (or restart) a sequence */
-    state = ANSI_ESC;
-    esc_inter = 0;
+    vt->state = ANSI_ESC;
+    vt->esc_inter = 0;
     return 1;
   default:
     return 0;
@@ -902,9 +924,49 @@ static int ansi_control(unsigned char byte) {
 
 /* ---- byte input ------------------------------------------------------- */
 
-void ansi_out(unsigned char byte) {
+/* The ATASCII strike is byte ordered, including inverse-video glyphs.
+ * ESC quotes exactly one byte. Editor state belongs to this tab. */
+static void atascii_out(unsigned char byte) {
+  int x = gfx_cursx, y = gfx_cursy;
+  if (!vt->ata_escape) {
+    switch (byte) {
+    case 0x1b: vt->ata_escape = 1; return;
+    case 0x1c: gfx_setcursxy(x,(y+cfg_rows-1)%cfg_rows); return;
+    case 0x1d: gfx_setcursxy(x,(y+1)%cfg_rows); return;
+    case 0x1e: gfx_setcursxy((x+cfg_columns-1)%cfg_columns,y); return;
+    case 0x1f: gfx_setcursxy((x+1)%cfg_columns,y); return;
+    case 0x7d: gfx_cls(); gfx_setcursxy(0,0); return;
+    case 0x7e:
+      if (x || y) { gfx_cursleft(); gfx_draw_char(32); }
+      return;
+    case 0x7f:
+      while (++x < cfg_columns && !vt->ata_tabs[x]) {}
+      if (x < cfg_columns) gfx_setcursxy(x,y);
+      else { gfx_setcursxy(0,y); gfx_cursdown(); }
+      return;
+    case 0x9b: gfx_setcursxy(0,y); gfx_cursdown(); return;
+    case 0x9c: case 0x9d:
+      gfx_scroll_region(y,cfg_rows-1,byte==0x9c?1:-1,COLOR_LTGRAY,0);
+      gfx_setcursxy(0,y); return;
+    case 0x9e: case 0x9f: vt->ata_tabs[x] = byte==0x9f; return;
+    case 0xfd: sound_play_sample(sound_bell); return;
+    case 0xfe: gfx_delete_cells(x,y,1,COLOR_LTGRAY,0); return;
+    case 0xff: gfx_insert_cells(x,y,1,COLOR_LTGRAY,0); return;
+    }
+  }
+  vt->ata_escape=0;
+  gfx_draw_char(byte);
+  if (x+1 < cfg_columns) gfx_setcursxy(x+1,y);
+  else { gfx_setcursxy(0,y); gfx_cursdown(); }
+}
 
-  switch (state) {
+void ansi_out(unsigned char byte) {
+  if (cfg_display == ATARI_800) { atascii_out(byte); return; }
+  if (profiles[cfg_display].platform==PLATFORM_AMIGA && vt->state==ANSI_NORMAL && byte==0x9b) {
+    ansi_out(27); ansi_out('['); return;
+  }
+
+  switch (vt->state) {
 
   case ANSI_NORMAL:
     if (ansi_control(byte)) {
@@ -920,28 +982,28 @@ void ansi_out(unsigned char byte) {
        * as two CP437 glyphs instead of being misparsed (0x9B would be CSI). */
       ansi_print(byte);
     } else {
-      ansi_print(g0_graphics ? ansi_dec_graphics(byte) : byte);
+      ansi_print(vt->g0_graphics ? ansi_dec_graphics(byte) : byte);
     }
     break;
 
   case ANSI_ESC:
     if (byte == '[') {
-      state = ANSI_CSI;
-      param_count = 0;
-      current_param = 0;
-      csi_prefix = 0;
-      csi_inter = 0;
-      memset(params, 0, sizeof(params));
+      vt->state = ANSI_CSI;
+      vt->param_count = 0;
+      vt->current_param = 0;
+      vt->csi_prefix = 0;
+      vt->csi_inter = 0;
+      memset(vt->params, 0, sizeof(vt->params));
     } else if (byte >= 0x20 && byte <= 0x2F) {
       /* ESC ( / ESC ) / ESC # ...: exactly one final byte follows */
-      esc_inter = byte;
-      state = ANSI_ESC_INTER;
+      vt->esc_inter = byte;
+      vt->state = ANSI_ESC_INTER;
     } else if (byte == ']' || byte == 'P' || byte == '^' || byte == '_' || byte == 'X') {
       /* OSC / DCS / PM / APC / SOS: a string terminated by BEL or ESC \ */
-      state = ANSI_STRING;
-      string_len = 0;
+      vt->state = ANSI_STRING;
+      vt->string_len = 0;
     } else if (byte >= 0x30 && byte <= 0x7E) {
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
       switch (byte) {
       case '7': ansi_save_cursor(); break;             /* DECSC */
       case '8': ansi_restore_cursor(); break;          /* DECRC */
@@ -961,7 +1023,7 @@ void ansi_out(unsigned char byte) {
       /* A control byte (CR, LF, ...) or a byte >= 0x80 cannot be part of an
        * escape sequence: abandon the ESC and process the byte normally so
        * nothing after a truncated sequence is lost. */
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
       ansi_out(byte);
     }
     break;
@@ -970,15 +1032,15 @@ void ansi_out(unsigned char byte) {
     if (byte >= 0x20 && byte <= 0x2F) {
       /* further intermediates: keep the first one, it decides the meaning */
     } else if (byte >= 0x30 && byte <= 0x7E) {
-      state = ANSI_NORMAL;
-      if (esc_inter == '(') {
+      vt->state = ANSI_NORMAL;
+      if (vt->esc_inter == '(') {
         /* SCS G0: '0' selects DEC line drawing, 'B' (US ASCII) or anything
          * else returns to the plain CP437 glyph set */
-        g0_graphics = (byte == '0');
+        vt->g0_graphics = (byte == '0');
       }
       /* ESC ) x (G1), ESC # 8 (DECALN) and others: accepted and ignored */
     } else {
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
       ansi_out(byte);
     }
     break;
@@ -986,54 +1048,54 @@ void ansi_out(unsigned char byte) {
   case ANSI_CSI:
     if (byte >= '0' && byte <= '9') {
       /* Accumulate digit, clamped to avoid signed overflow / DoS loops. */
-      if (current_param < 65535) {
-        current_param = current_param * 10 + (byte - '0');
-        if (current_param > 65535) current_param = 65535;
+      if (vt->current_param < 65535) {
+        vt->current_param = vt->current_param * 10 + (byte - '0');
+        if (vt->current_param > 65535) vt->current_param = 65535;
       }
     } else if (byte == ';' || byte == ':') {
       /* Parameter separator (':' is the ITU sub-parameter form some boards
        * use for 38:2:r:g:b; treating it like ';' keeps the colours right). */
-      if (param_count < ANSI_MAX_PARAMS) {
-        params[param_count++] = current_param;
+      if (vt->param_count < ANSI_MAX_PARAMS) {
+        vt->params[vt->param_count++] = vt->current_param;
       }
-      current_param = 0;
+      vt->current_param = 0;
     } else if (byte >= 0x3C && byte <= 0x3F) {
       /* Private marker '<', '=', '>', '?': only valid before any parameter;
        * elsewhere it makes the sequence invalid and it is dropped. */
-      if (param_count == 0 && current_param == 0 && !csi_prefix) {
-        csi_prefix = byte;
+      if (vt->param_count == 0 && vt->current_param == 0 && !vt->csi_prefix) {
+        vt->csi_prefix = byte;
       } else {
-        state = ANSI_NORMAL;
+        vt->state = ANSI_NORMAL;
       }
     } else if (byte >= 0x20 && byte <= 0x2F) {
       /* Intermediate byte (space, '!', '$', '"' ...) before the final */
-      csi_inter = byte;
+      vt->csi_inter = byte;
     } else if (byte >= 0x40 && byte <= 0x7E) {
       /* Final byte: store the last parameter and dispatch */
-      if (param_count < ANSI_MAX_PARAMS) {
-        params[param_count++] = current_param;
+      if (vt->param_count < ANSI_MAX_PARAMS) {
+        vt->params[vt->param_count++] = vt->current_param;
       }
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
       ansi_dispatch(byte);
     } else if (byte == 0x18 || byte == 0x1A) {
       /* CAN / SUB abort the sequence */
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
     } else if (byte < 0x20) {
       /* C0 controls execute in the middle of a sequence (ESC restarts it);
        * other C0 bytes are ignored and the sequence continues */
       if (byte == 27) {
-        state = ANSI_ESC;
-        esc_inter = 0;
+        vt->state = ANSI_ESC;
+        vt->esc_inter = 0;
       } else {
-        enum ansi_state keep = state;
+        enum ansi_state keep = vt->state;
         if (ansi_control(byte)) {
-          state = keep;
+          vt->state = keep;
         }
       }
     } else {
       /* 0x7F or a byte >= 0x80: not valid in a sequence; drop the sequence
        * and show the byte so art data is not swallowed */
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
       ansi_out(byte);
     }
     break;
@@ -1043,12 +1105,12 @@ void ansi_out(unsigned char byte) {
      * BEL or ST (ESC \). A string that never terminates is cut off after
      * ANSI_STRING_LIMIT bytes so a broken board cannot blank the session. */
     if (byte == 7) {
-      state = ANSI_NORMAL;
+      vt->state = ANSI_NORMAL;
     } else if (byte == 27) {
-      state = ANSI_ESC;   /* ESC \ (ST) ends it; ESC anything else starts afresh */
-      esc_inter = 0;
-    } else if (++string_len >= ANSI_STRING_LIMIT) {
-      state = ANSI_NORMAL;
+      vt->state = ANSI_ESC;   /* ESC \ (ST) ends it; ESC anything else starts afresh */
+      vt->esc_inter = 0;
+    } else if (++vt->string_len >= ANSI_STRING_LIMIT) {
+      vt->state = ANSI_NORMAL;
     }
     break;
   }

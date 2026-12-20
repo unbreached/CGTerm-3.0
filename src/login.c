@@ -8,7 +8,7 @@
 
 #define LOGIN_WAIT_TIMEOUT 30000
 
-static char script[1024];
+static char script[LOGIN_SIZE];
 static const char *step;       /* next unparsed step, NULL when idle */
 static char wait_text[256];    /* w: target, "" when not waiting */
 static int wait_len;
@@ -47,8 +47,12 @@ static int ring_has_wait_text(void) {
 }
 
 void login_abort(void) {
+  if (step) clipboard_paste_clear();
   step = NULL;
-  wait_text[0] = 0;
+  secret_clear(script, sizeof script);
+  secret_clear(wait_text, sizeof wait_text);
+  secret_clear(ring, sizeof ring);
+  ring_len = 0;
   wait_len = 0;
   pausing = 0;
 }
@@ -58,13 +62,16 @@ int login_active(void) {
 }
 
 void login_start(const char *host, int port) {
-  const char *s = cfg_get_bookmark_login(host, port);
-
   login_abort();
-  if (!s || !s[0]) {
+  /* History survives bookmark deletion. A remaining note alone must never
+   * authorize the transmission of saved credentials. */
+  if (cfg_find_bookmark(host, port) < 0) return;
+  if (cfg_login_state(host, port) != LOGIN_SAVED || !ui_allow_login()) return;
+  if (!cfg_load_login(host, port, script)) {
+    login_abort();
+    ui_login_warning();
     return;
   }
-  snprintf(script, sizeof(script), "%s", s);
   step = script;
   ring_len = 0;
   printf("Login script started for %s:%d\n", host, port);
@@ -73,15 +80,14 @@ void login_start(const char *host, int port) {
 
 /* Parse and start the next step. Send steps are queued and the script
  * waits for the paste queue to drain before continuing. */
-static void run_next_step(void) {
-  char tok[300];
+static void parse_step(char *tok) {
   const char *end;
   size_t len;
 
   while (step) {
     while (*step == ';' || *step == ' ') step++;
     if (!*step) {
-      step = NULL;
+      login_abort();
       printf("Login script finished\n");
       return;
     }
@@ -91,7 +97,7 @@ static void run_next_step(void) {
     end = step;
     while (*end && *end != ';') {
       if (end[0] == '\\' && end[1] == ';') end++;
-      if (len < sizeof(tok) - 1) tok[len++] = *end;
+      if (len < LOGIN_SIZE - 1) tok[len++] = *end;
       end++;
     }
     tok[len] = 0;
@@ -129,12 +135,18 @@ static void run_next_step(void) {
       pausing = 1;
       return;
     } else {
-      /* only the step letter: the rest may be a password with a typo */
-      printf("Login script: unknown step '%.2s' - aborted\n", tok);
+      /* Do not log any part of a malformed credential. */
+      printf("Login script: unknown step - aborted\n");
       login_abort();
       return;
     }
   }
+}
+
+static void run_next_step(void) {
+  char tok[LOGIN_SIZE];
+  parse_step(tok);
+  secret_clear(tok, sizeof tok);
 }
 
 int login_tick(int c) {
@@ -163,14 +175,14 @@ int login_tick(int c) {
       wait_text[0] = 0;
       wait_len = 0;
       run_next_step();
-    } else if (timer_get_ticks() > deadline) {
-      printf("Login script: timed out waiting for '%s'\n", wait_text);
+    } else if ((int)(timer_get_ticks() - deadline) >= 0) {
+      printf("Login script: timed out waiting for prompt\n");
       login_abort();
     }
     return 1;
   }
   if (pausing) {
-    if (timer_get_ticks() > deadline) {
+    if ((int)(timer_get_ticks() - deadline) >= 0) {
       pausing = 0;
       run_next_step();
     }

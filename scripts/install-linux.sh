@@ -130,6 +130,15 @@ else
     echo "[+] SDL installed successfully"
 fi
 
+if ! pkg-config --exists libsecret-1 libcurl 2>/dev/null; then
+    case "$PKG_MGR" in
+        apt)    sudo apt install -y pkg-config libsecret-1-dev libcurl4-openssl-dev ca-certificates ;;
+        dnf)    sudo dnf install -y pkgconf-pkg-config libsecret-devel libcurl-devel ca-certificates ;;
+        pacman) sudo pacman -S --needed --noconfirm pkgconf libsecret curl ca-certificates ;;
+        *) echo "Install pkg-config, libsecret and libcurl development files first."; exit 1 ;;
+    esac
+fi
+
 # libopenmpt is REQUIRED on Linux/macOS (XM music; the Makefile links it)
 if pkg-config --exists libopenmpt 2>/dev/null || [ -f /usr/include/libopenmpt/libopenmpt.h ] || [ -f /usr/local/include/libopenmpt/libopenmpt.h ]; then
     echo "[+] libopenmpt found"

@@ -64,6 +64,12 @@ Dir *dir_read_image(DiskImage *di) {
   dir->title = NULL;
   dir->firstentry = NULL;
   dir->blocksfree = di->blocksfree;
+  dir->tracks = di_tracks(di->type);
+  for (int t = 0; t < dir->tracks; t++) {
+    dir->sectors[t] = di_sectors_per_track(di->type, t + 1);
+    for (int s = 0; s < dir->sectors[t]; s++)
+      dir->allocated[t][s] = !di_is_ts_free(di, (TrackSector){t + 1, s});
+  }
   memcpy(dir->id, di_id(di), 2);
   dir->id[2] = 0;
   memcpy(dir->dostype, di_dostype(di), 2);
@@ -174,15 +180,30 @@ Dir *dir_read_image(DiskImage *di) {
 }
 
 
-/* Sort order: real directories (alphabetical), then disk images
- * (alphabetical), then files newest first. */
+/* Sorting a disk image first does not imply we know its geometry. Only
+ * the native Commodore formats are opened as directories. */
+int path_is_media_image(const char *path) {
+  static const char *const types[] = {
+    ".g64", ".g71", ".x64", ".p64", ".nib", ".nbz", ".dnp", ".d1m", ".d2m", ".d4m",
+    ".adf", ".adz", ".dms", ".ipf", ".st", ".stx", ".msa", ".atr", ".atx", ".xfd",
+    ".dsk", ".img", ".ima", ".iso", NULL
+  };
+  if (path_is_disk_image(path)) return 1;
+  const char *dot = path ? strrchr(path, '.') : NULL;
+  for (int i = 0; dot && types[i]; ++i)
+    if (!strcasecmp(dot, types[i])) return 1;
+  return 0;
+}
+
+static int entry_group(const DirEntry *e) {
+  if (path_is_media_image(e->name)) return 0;
+  return e->type == T_DIR ? 1 : 2;
+}
+
 static int dir_entry_compare(const void *pa, const void *pb) {
   const DirEntry *a = *(DirEntry *const *)pa;
   const DirEntry *b = *(DirEntry *const *)pb;
-  int ca = 2, cb = 2;
-
-  if (a->type == T_DIR) ca = path_is_disk_image(a->name) ? 1 : 0;
-  if (b->type == T_DIR) cb = path_is_disk_image(b->name) ? 1 : 0;
+  int ca = entry_group(a), cb = entry_group(b);
   if (ca != cb) return ca - cb;
   if (ca < 2) {
     if (a->name && b->name) return strcasecmp(a->name, b->name);
@@ -223,6 +244,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
   dir->numentries = 0;
   dir->title = NULL;
   dir->firstentry = NULL;
+  dir->tracks = 0;
   dir->blocksfree = -1;  /* not a disk image */
   dir->id[0] = 0;
   dir->dostype[0] = 0;
@@ -455,7 +477,7 @@ Dir *dir_read_opendir(DIR *dirhandle, const char *path) {
   }
 
  ReadDirDone:
-  /* Sort: directories first, then alphabetically */
+  /* Images and folders alphabetically, then files newest first. */
   if (dir && dir->numentries > 1) {
     /* qsort over an array of entry pointers, then relink: the old bubble
      * sort over the linked list (O(n^2) strcasecmp) stalled the selector
@@ -510,6 +532,26 @@ Dir *dir_read(const char *path) {
     return(NULL);
   }
   return(dir);
+}
+
+
+/* For browsing, lift the contiguous image group above the navigation
+ * shortcuts. Save dialogs keep "Use this folder" selected by default. */
+Dir *dir_read_browser(const char *path) {
+  Dir *dir = dir_read(path);
+  if (!dir || dir->blocksfree >= 0) return dir;
+  DirEntry *nav = dir->firstentry, *first = nav;
+  while (first && first->pseudo) first = first->next;
+  if (!first || first == nav || entry_group(first) != 0) return dir;
+  DirEntry *last = first, *end = first->prev;
+  while (last->next && entry_group(last->next) == 0) last = last->next;
+  end->next = last->next;
+  if (end->next) end->next->prev = end;
+  nav->prev = last;
+  last->next = nav;
+  dir->firstentry = first;
+  first->prev = NULL;
+  return dir;
 }
 
 

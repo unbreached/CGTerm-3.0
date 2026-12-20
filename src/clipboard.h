@@ -8,3 +8,5 @@ void clipboard_queue_text(const char *text);
 int clipboard_copy_text(const char *text);
 /* First line of the system clipboard as printable ASCII; returns its length. */
 int clipboard_get_line(char *out, int max);
+/* Exact single ASCII field, -1 if invalid or too long. */
+int clipboard_get_field(char *out, int max);

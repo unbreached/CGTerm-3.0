@@ -631,7 +631,8 @@ void free_chain(DiskImage *di, TrackSector ts) {
 
 DiskImage *di_load_image(char *name) {
   FILE *file;
-  int filesize, l, read;
+  long filesize;
+  int l, read;
   DiskImage *di;
 
   /* open image */
@@ -779,7 +780,7 @@ DiskImage *di_create_image(char *name, int size) {
   }
   memset(di->image, 0, size);
 
-  di->filename = malloc(strlen(name) + 1);
+  di->filename = name ? malloc(strlen(name) + 1) : NULL;
   if (di->filename) {
     memcpy(di->filename, name, strlen(name) + 1);
   }
@@ -805,11 +806,8 @@ int di_sync(DiskImage *di) {
    * mid-write failure (disk full, media removed) would otherwise destroy the
    * user's existing .d64/.d71/.d81 with no recovery. */
   namelen = strlen(di->filename);
-  if ((tmpname = malloc(namelen + 5)) == NULL) return(-1);
-  memcpy(tmpname, di->filename, namelen);
-  memcpy(tmpname + namelen, ".tmp", 5);   /* copies the trailing NUL too */
-
-  if ((file = fopen(tmpname, "wb")) == NULL) {
+  if ((tmpname = malloc(namelen + 32)) == NULL) return(-1);
+  if ((file = open_replacement_mode(di->filename, tmpname, namelen + 32, 1)) == NULL) {
     free(tmpname);
     return(-1);   /* original left intact */
   }
@@ -1601,6 +1599,62 @@ int di_rename_exact(DiskImage *di, const unsigned char *oldrawname, const unsign
   return(set_status(di, 0, 0, 0));
 }
 
+
+/* The selection is a directory snapshot. Recheck its identity before
+ * copying anything. Do not interpret $, ? or * as CBM DOS commands. */
+int di_read_entry(DiskImage *di, const unsigned char rawname[16], FileType type,
+                  TrackSector start, unsigned blocks, unsigned char **data) {
+  *data = NULL;
+  if (!di || !blocks || blocks > (unsigned)di_blocks(di->type)) return -1;
+  RawDirEntry *entry = find_file_entry_exact(di, rawname);
+  if (!entry || (entry->type & ~0x40) != (type | 0x80) ||
+      entry->startts.track != start.track || entry->startts.sector != start.sector ||
+      (entry->sizehi * 256u + entry->sizelo) != blocks) return -1;
+
+  unsigned char *out = malloc(blocks * 254);
+  if (!out) return -1;
+  TrackSector ts = start;
+  int used = 0;
+  /* A cycle cannot reach a final sector on the expected last block. */
+  for (unsigned i = 0; i < blocks; ++i) {
+    if (!di_ts_valid(di, ts)) break;
+    unsigned char *p = get_ts_addr(di, ts);
+    if (!p[0]) {
+      if (!p[1] || i + 1 != blocks) break;
+      memcpy(out + used, p + 2, p[1] - 1);
+      *data = out;
+      return used + p[1] - 1;
+    }
+    memcpy(out + used, p + 2, 254);
+    used += 254;
+    ts = (TrackSector){p[0], p[1]};
+  }
+  free(out);
+  return -1;
+}
+
+int di_wrap_entry(const unsigned char rawname[16], FileType type, const unsigned char *data,
+                  int bytes, unsigned char **image) {
+  *image = NULL;
+  if (!data || bytes < 0 || bytes > 3160 * 254 ||
+      (type != T_SEQ && type != T_USR && type != T_PRG)) return 0;
+  int size = bytes <= 664 * 254 ? 174848 : bytes <= 1328 * 254 ? 349696 : 819200;
+  DiskImage *di = di_create_image(NULL, size);
+  if (!di) return 0;
+  unsigned char label[16];
+  di_rawname_from_name(label, "CGTERM");
+  int ok = !di_format(di, label, (const unsigned char *)"CG");
+  ImageFile *out = ok ? di_open(di, rawname, type, "wb") : NULL;
+  ok = out && di_write(out, (unsigned char *)data, bytes) == bytes;
+  if (out && di_close(out)) ok = 0;
+  if (ok) {
+    *image = di->image;
+    di->image = NULL;
+  }
+  di->modified = 0;
+  di_free_image(di);
+  return ok ? size : 0;
+}
 
 /* Open an entry by exact raw name for reading, whatever its type. */
 ImageFile *di_open_exact(DiskImage *di, const unsigned char *rawname) {

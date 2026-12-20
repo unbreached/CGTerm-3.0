@@ -54,9 +54,9 @@ void ui_inputcall(int width, char *title, char *text, void (*donecall)(char *), 
   } else {
     input_buffer[0] = 0;
   }
-  input_width = width;
+  input_width = width < 1 ? 1 : width >= (int)sizeof(input_display_buffer) ? (int)sizeof(input_display_buffer) - 1 : width;
   if (text) {
-    input_pos = input_len = strlen(text);
+    input_pos = input_len = strlen(input_buffer);
   } else {
     input_pos = input_len = 0;
   }
@@ -228,19 +228,21 @@ void ui_display_net_status(int code, char *message) {
 
 
 void ui_connect(char *host) {
-  char *port;
-
-  if ((port = strchr(input_buffer, ' '))) {
+  char address[256], *port;
+  int number = !strncmp(host, "tls://", 6) ? 992 : 23;
+  snprintf(address, sizeof(address), "%s", host);
+  if ((port = strchr(address, ' '))) {
     *port++ = 0;
-    cfg_port = strtol(port, (char **)NULL, 10);
-    if (cfg_port <= 0 || cfg_port > 65535) {
-      ui_display_net_status(2, "Illegal port number");
-      return;
-    }
-  } else {
-    cfg_port = 23;
+    while (*port == ' ') port++;
+    number = cfg_parse_port(port);
   }
-  cfg_sethost(input_buffer);
+  if (!cfg_valid_host(address) || !number) {
+    ui_display_net_status(2, "Invalid host or port");
+    return;
+  }
+  cfg_sethost(address);
+  cfg_port = number;
+  cfg_connect_name[0] = 0;
   ffd2(147);  /* clear screen before connecting */
   gfx_vbl();
   modem_connect(cfg_host, cfg_port, &ui_display_net_status);
@@ -250,6 +252,7 @@ void ui_connect(char *host) {
 /* Back at the terminal while offline: bring the start screen back, so the
  * window is not left black with no hint after a menu or message closes. */
 void ui_show_start_screen(void) {
+  if (gfx_has_status_renderer()) return;
   if (net_connected()) {
     return;
   }
@@ -323,31 +326,10 @@ void ui_requestkey(SDL_keysym *keysym) {
 static char bm_input[4] = "";
 static int bm_input_len = 0;
 static int bm_cursor = 0;
-static char bm_new_alias[64];
-static char bm_new_host[256];
-static int bm_edit_index = -1;  /* -1 = adding new, >= 0 = editing */
 
-/* Rewrite all bookmarks to the bookmark file */
 static void bm_rewrite_all(void) {
-  FILE *cfg;
-  char fname[256];
-  int i;
-  /* Use the same resolved path that bookmark add/load use (honors the
-   * bookmarkfile config key) so edit/delete don't silently rewrite a
-   * different file than the one bookmarks are read from. */
-  cfg_resolve_bookmarkfile(fname, sizeof(fname));
-  if ((cfg = fopen(fname, "w")) != NULL) {
-    for (i = 0; i < cfg_numbookmarks; i++) {
-      if (cfg_bookmark_termmode[i] == 1) {
-        fprintf(cfg, "bookmark = %s, %s, %d, ansi\n",
-          cfg_bookmark_alias[i], cfg_bookmark_host[i], cfg_bookmark_port[i]);
-      } else {
-        fprintf(cfg, "bookmark = %s, %s, %d\n",
-          cfg_bookmark_alias[i], cfg_bookmark_host[i], cfg_bookmark_port[i]);
-      }
-    }
-    fclose(cfg);
-  }
+  if (!cfg_write_bookmarks())
+    menu_draw_message_timed("Bookmarks changed in memory only. Save failed.", 2500);
 }
 
 /* The bookmark file is "bookmark = alias, host, port[, ansi]": a comma in
@@ -356,8 +338,7 @@ static void bm_rewrite_all(void) {
  * so clamp here and the user sees what will actually be kept. */
 static void bm_sanitize_fields(char *alias, size_t aliassz, char *host, size_t hostsz) {
   char *p;
-  size_t i, o;
-
+  (void)hostsz;
   (void)aliassz;
   for (p = alias; *p; p++) {
     if (*p == ',' || *p == '\r' || *p == '\n') *p = ' ';
@@ -365,13 +346,25 @@ static void bm_sanitize_fields(char *alias, size_t aliassz, char *host, size_t h
   /* trim */
   for (p = alias + strlen(alias); p > alias && p[-1] == ' '; p--) p[-1] = 0;
   if (strlen(alias) > 27) alias[27] = 0;
-  for (i = 0, o = 0; host[i] && o + 1 < hostsz; i++) {
-    unsigned char c = (unsigned char)host[i];
-    if (isalnum(c) || c == '.' || c == '-' || c == ':' || c == '_') {
-      host[o++] = (char)c;
-    }
-  }
-  host[o] = 0;
+  if (!cfg_valid_host(host)) host[0] = 0;
+}
+
+int ui_allow_login(void) {
+  return net_connected() && (net_is_tls() ||
+         menu_confirm(cfg_language == 1 ? "Okrypterat. Skicka sparad inloggning? (Y/N)" :
+                      cfg_language == 2 ? "Unverschluesselt. Login senden? (Y/N)" :
+                                          "Unencrypted connection. Send saved login? (Y/N)"));
+}
+
+void ui_login_warning(void) {
+  menu_draw_message_timed("Saved login unavailable. Check OS keyring (Auto-login).", 3500);
+}
+
+static int last_address(int index) {
+  for (int i = 0; i < cfg_numbookmarks; i++)
+    if (i != index && cfg_bookmark_port[i] == cfg_bookmark_port[index] &&
+        !strcmp(cfg_bookmark_host[i], cfg_bookmark_host[index])) return 0;
+  return 1;
 }
 
 /* Connect to bookmark b: shared by Enter and the 0-9 quick-dial keys so
@@ -382,7 +375,7 @@ static void bm_connect(int b) {
   cfg_sethost(cfg_bookmark_host[b]);
   cfg_port = cfg_bookmark_port[b];
   snprintf(cfg_connect_name, 128, "%s", cfg_bookmark_alias[b] ? cfg_bookmark_alias[b] : "");
-  if (cfg_bookmark_termmode[b] == 1) {
+  if (profile_ansi(cfg_bookmark_termmode[b])) {
     enter_ansi_mode();
   } else if (cfg_termmode == 1) {
     enter_petscii_mode();  /* switch back if was in ANSI */
@@ -402,6 +395,10 @@ static void bm_connect(int b) {
 static void bm_delete(int index) {
   int i;
   if (index < 0 || index >= cfg_numbookmarks) return;
+  if (last_address(index) && !cfg_forget_login(cfg_bookmark_host[index], cfg_bookmark_port[index])) {
+    menu_draw_message_timed("Cannot remove login. Bookmark retained.", 2800);
+    return;
+  }
   /* Free the strings */
   if (cfg_bookmark_alias[index]) free(cfg_bookmark_alias[index]);
   if (cfg_bookmark_host[index]) free(cfg_bookmark_host[index]);
@@ -410,54 +407,15 @@ static void bm_delete(int index) {
     cfg_bookmark_alias[i] = cfg_bookmark_alias[i + 1];
     cfg_bookmark_host[i] = cfg_bookmark_host[i + 1];
     cfg_bookmark_port[i] = cfg_bookmark_port[i + 1];
+    cfg_favorite[i]=cfg_favorite[i+1];
     cfg_bookmark_termmode[i] = cfg_bookmark_termmode[i + 1];   /* keep ANSI flags aligned */
   }
   cfg_bookmark_alias[cfg_numbookmarks - 1] = NULL;
   cfg_bookmark_host[cfg_numbookmarks - 1] = NULL;
   cfg_bookmark_port[cfg_numbookmarks - 1] = 0;
-  cfg_bookmark_termmode[cfg_numbookmarks - 1] = 0;
+  cfg_bookmark_termmode[cfg_numbookmarks - 1] = cfg_favorite[cfg_numbookmarks-1] = 0;
   cfg_numbookmarks--;
   bm_rewrite_all();
-}
-
-void bm_add_port(char *portstr) {
-  int port = atoi(portstr);
-  if (port <= 0 || port > 65535) port = 6400;
-  if (bm_edit_index >= 0 && bm_edit_index < cfg_numbookmarks) {
-    /* Editing existing bookmark */
-    if (cfg_bookmark_alias[bm_edit_index]) free(cfg_bookmark_alias[bm_edit_index]);
-    if (cfg_bookmark_host[bm_edit_index]) free(cfg_bookmark_host[bm_edit_index]);
-    if (addhost(bm_edit_index, bm_new_alias, bm_new_host, port)) {
-      bm_rewrite_all();
-      bm_edit_index = -1;
-      menu_draw_message("Bookmark updated!");
-    } else {
-      menu_draw_message("Out of memory!");
-    }
-  } else if (cfg_numbookmarks < 40) {
-    if (addhost(cfg_numbookmarks, bm_new_alias, bm_new_host, port)) {
-      ++cfg_numbookmarks;
-      cfg_save_bookmark(bm_new_alias, bm_new_host, port);
-      menu_draw_message("Bookmark added!");
-    } else {
-      menu_draw_message("Out of memory!");
-    }
-  } else {
-    menu_draw_message("Bookmark list full!");
-  }
-  menu_show();
-  gfx_vbl();
-  kbd_focus = FOCUS_REQUESTER;
-}
-
-void bm_add_host(char *host) {
-  snprintf(bm_new_host, sizeof(bm_new_host), "%s", host);
-  ui_inputcall(6, "Port:", "6400", &bm_add_port, FOCUS_REQUESTER);
-}
-
-void bm_add_alias(char *alias) {
-  snprintf(bm_new_alias, sizeof(bm_new_alias), "%s", alias);
-  ui_inputcall(30, "Hostname:", "", &bm_add_host, FOCUS_REQUESTER);
 }
 
 void ui_bookmarkkey(SDL_keysym *keysym) {
@@ -537,20 +495,21 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
       char nm[64] = "", ht[256] = "", pt[8] = "6400";
       int bm_mode = 0;
       if (menu_edit_bookmark(nm, sizeof(nm), ht, sizeof(ht), pt, sizeof(pt), &bm_mode)) {
-        int port = atoi(pt);
+        int port = cfg_parse_port(pt);
         bm_sanitize_fields(nm, sizeof(nm), ht, sizeof(ht));
         /* say why nothing was added instead of dropping the entry */
         if (!nm[0] || !ht[0]) {
           menu_draw_message_timed("Not added: name and host are required", 2500);
         } else if (port <= 0 || port > 65535) {
           menu_draw_message_timed("Not added: port must be 1-65535", 2500);
-        } else if (cfg_numbookmarks >= 40) {
-          menu_draw_message_timed("Not added: the bookmark list is full (40)", 2500);
+        } else if (cfg_numbookmarks >= BOOKMARK_LIMIT) {
+          menu_draw_message_timed("Not added: the bookmark list is full", 2500);
         } else if (addhost(cfg_numbookmarks, nm, ht, port)) {
           cfg_bookmark_termmode[cfg_numbookmarks] = bm_mode;
           ++cfg_numbookmarks;
           /* the mode chosen in the editor, not the mode the terminal is in */
-          cfg_append_bookmark(nm, ht, port, bm_mode == 1);
+          if (!cfg_append_bookmark(nm, ht, port, bm_mode == 1))
+            menu_draw_message_timed("Board added in memory only. Save failed.", 2500);
         }
       }
       menu_draw_bookmarks_sel(bm_cursor);
@@ -567,27 +526,48 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
       snprintf(ht, sizeof(ht), "%s", cfg_bookmark_host[bm_cursor]);
       snprintf(pt, sizeof(pt), "%d", cfg_bookmark_port[bm_cursor]);
       if (menu_edit_bookmark(nm, sizeof(nm), ht, sizeof(ht), pt, sizeof(pt), &bm_mode)) {
-        int port = atoi(pt);
+        int port = cfg_parse_port(pt);
         int old_port = cfg_bookmark_port[bm_cursor];
         bm_sanitize_fields(nm, sizeof(nm), ht, sizeof(ht));
         /* replace the strings only once the new ones exist, so an
          * allocation failure can't leave a NULL slot for bm_rewrite_all() */
         char *old_alias = cfg_bookmark_alias[bm_cursor];
         char *old_host = cfg_bookmark_host[bm_cursor];
+        int moved = port != old_port || strcmp(old_host, ht);
+        int last = moved && last_address(bm_cursor);
+        int forget = last && cfg_login_state(old_host, old_port) != LOGIN_NONE;
         if (!nm[0] || !ht[0]) {
           /* an empty field wrote a line that reloads as a different board */
           menu_draw_message_timed("Not changed: name and host are required", 2500);
         } else if (port <= 0 || port > 65535) {
           menu_draw_message_timed("Not changed: port must be 1-65535", 2500);
+        } else if (forget && !menu_confirm("Changing the address forgets its login. Proceed? (Y/N)")) {
+          /* Keep the original bookmark. */
         } else if (addhost(bm_cursor, nm, ht, port)) {
+          if (forget && !cfg_forget_login(old_host, old_port)) {
+            free(cfg_bookmark_alias[bm_cursor]);
+            free(cfg_bookmark_host[bm_cursor]);
+            cfg_bookmark_alias[bm_cursor] = old_alias;
+            cfg_bookmark_host[bm_cursor] = old_host;
+            cfg_bookmark_port[bm_cursor] = old_port;
+            menu_draw_message_timed("Cannot remove login. Address unchanged.", 2800);
+            menu_draw_bookmarks_sel(bm_cursor);
+            menu_show();
+            break;
+          }
           cfg_bookmark_termmode[bm_cursor] = bm_mode;
-          /* notes and the login script are filed under host:port; take them
-           * along when either changes, or they are orphaned */
-          if (port != old_port || strcmp(old_host, cfg_bookmark_host[bm_cursor]) != 0) {
+          /* An address change must not send a login script to a new board
+           * or overwrite credentials already stored for the new endpoint. */
+          if (last) {
             char *note = strdup(cfg_get_bookmark_note(old_host, old_port));
-            if (note != NULL && note[0]) {
-              cfg_set_bookmark_note(cfg_bookmark_host[bm_cursor], port, note);
-              cfg_set_bookmark_note(old_host, old_port, "");
+            if (note && note[0]) {
+              if (cfg_login_state(ht, port) != LOGIN_NONE ||
+                  cfg_get_bookmark_note(ht, port)[0] ||
+                  !cfg_set_bookmark_note(ht, port, note)) {
+                menu_draw_message_timed("Notes kept at the original address.", 2300);
+              } else {
+                cfg_set_bookmark_note(old_host, old_port, "");
+              }
             }
             free(note);
           }
@@ -597,6 +577,7 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
         } else {
           cfg_bookmark_alias[bm_cursor] = old_alias;
           cfg_bookmark_host[bm_cursor] = old_host;
+          cfg_bookmark_port[bm_cursor] = old_port;
           menu_draw_message("Out of memory!");
         }
       }
@@ -620,32 +601,13 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
     /* Delete highlighted bookmark — with confirmation */
     if (bm_cursor >= 0 && bm_cursor < cfg_numbookmarks) {
       char confirm_msg[128];
-      snprintf(confirm_msg, sizeof(confirm_msg), "Delete \"%s\"? (Y/N)",
-        cfg_bookmark_alias[bm_cursor]);
-      menu_draw_message(confirm_msg);
-      menu_show();
-      gfx_vbl();
-      /* Wait for Y or N */
-      {
-        SDL_Event cev;
-        int answered = 0;
-        while (!answered) {
-          while (SDL_PollEvent(&cev)) {
-            if (cev.type == SDL_QUIT) exit(0);
-            if (cev.type == SDL_KEYDOWN) {
-              if (cev.key.keysym.sym == SDLK_y) {
-                bm_delete(bm_cursor);
-                if (bm_cursor >= cfg_numbookmarks && cfg_numbookmarks > 0)
-                  bm_cursor = cfg_numbookmarks - 1;
-                answered = 1;
-              } else if (cev.key.keysym.sym == SDLK_n || cev.key.keysym.sym == SDLK_ESCAPE ||
-                         cev.key.keysym.sym == SDLK_RETURN) {
-                answered = 1;  /* a real "no"; modifiers and stray keys are ignored */
-              }
-            }
-          }
-          SDL_Delay(20);
-        }
+      int forget = last_address(bm_cursor) &&
+          cfg_login_state(cfg_bookmark_host[bm_cursor], cfg_bookmark_port[bm_cursor]) != LOGIN_NONE;
+      snprintf(confirm_msg, sizeof confirm_msg, "Delete %.23s%s? (Y/N)",
+               cfg_bookmark_alias[bm_cursor], forget ? " and its login" : "");
+      if (menu_confirm(confirm_msg)) {
+        bm_delete(bm_cursor);
+        if (bm_cursor >= cfg_numbookmarks && cfg_numbookmarks > 0) bm_cursor = cfg_numbookmarks - 1;
       }
       menu_draw_bookmarks_sel(bm_cursor);
       menu_show();
@@ -656,11 +618,11 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
   case SDLK_EQUALS:  /* + is shift+= on many keyboards */
     /* Add current connection as bookmark */
     if (cfg_host && net_connected()) {
-      if (cfg_numbookmarks < 40) {
+      if (cfg_numbookmarks < BOOKMARK_LIMIT) {
         if (addhost(cfg_numbookmarks, cfg_host, cfg_host, cfg_port)) {
-          ++cfg_numbookmarks;
-          cfg_save_bookmark(cfg_host, cfg_host, cfg_port);
-          menu_draw_message("Current BBS added to bookmarks!");
+          cfg_bookmark_termmode[cfg_numbookmarks++] = cfg_termmode;
+          menu_draw_message(cfg_append_bookmark(cfg_host, cfg_host, cfg_port, cfg_termmode)
+            ? "Current BBS added to bookmarks!" : "Added in memory only. Save failed.");
         } else {
           menu_draw_message("Out of memory!");
         }
@@ -700,29 +662,12 @@ void ui_bookmarkkey(SDL_keysym *keysym) {
  * line) and stops at the oldest row that was actually written. */
 #define SCROLLBACK_STEP 12
 
-void ui_pageup(void) {
-  int oldest = gfx_maxoffset - gfx_history_rows * cfg_columns;
-  int target = gfx_offset - SCROLLBACK_STEP * cfg_columns;
-  if (oldest < 0) oldest = 0;
-  if (target < oldest) target = oldest;
-  if (target != gfx_offset) {
-    gfx_set_offset(target);
-  }
-}
-
-
-void ui_pagedown(void) {
-  int target = gfx_offset + SCROLLBACK_STEP * cfg_columns;
-  if (target > gfx_maxoffset) target = gfx_maxoffset;
-  if (target != gfx_offset) {
-    gfx_set_offset(target);
-  }
-}
-
-
-/* ---- Terminal mode switching ---- */
+void ui_pageup(void) { gfx_scroll_view(-SCROLLBACK_STEP); }
+void ui_pagedown(void) { gfx_scroll_view(SCROLLBACK_STEP); }
 
 void enter_ansi_mode(void) {
+  cfg_display = DOS_ANSI;
+  cfg_rows = 25;
   cfg_termmode = 1;
   cfg_save_setting("termmode", "ansi");
   gfx_set_columns(80);
@@ -731,14 +676,20 @@ void enter_ansi_mode(void) {
 }
 
 void enter_petscii_mode(void) {
+  cfg_display = C64_ROM;
+  cfg_rows = 25;
   cfg_termmode = 0;
   cfg_save_setting("termmode", "petscii");
   gfx_set_columns(40);
   gfx_setfont(1);
   net_send_naws();
-  if (!net_connected()) {
+  if (!net_connected() && !gfx_has_status_renderer()) {
     gfx_show_startup_bg();
   }
+}
+
+void ui_select_bookmark(int index) {
+  if (index >= 0 && index < cfg_numbookmarks) bm_cursor = index;
 }
 
 int ui_get_bookmark_cursor(void) {

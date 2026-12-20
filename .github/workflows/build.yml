@@ -17,11 +17,13 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl1.2-dev libopenmpt-dev lrzsz
+          sudo apt-get install -y libsdl1.2-dev libopenmpt-dev libcurl4-openssl-dev libsecret-1-dev ca-certificates lrzsz desktop-file-utils dpkg-dev
       - name: Build
         run: make
       - name: Regression tests
-        run: make test
+        run: make test test-signal test-tls
+      - name: Build Signal Debian package
+        run: bash scripts/package-signal-linux.sh
       - name: Source tarball builds and installs
         run: |
           make dist-src
@@ -39,9 +41,13 @@ jobs:
       - name: Install dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y libsdl1.2-dev libopenmpt-dev lrzsz
+          sudo apt-get install -y libsdl1.2-dev libopenmpt-dev libcurl4-openssl-dev libsecret-1-dev ca-certificates lrzsz
       - name: Tests under ASan/UBSan
         run: make test-asan
+      - name: Exercise Signal with ASan and UBSan
+        run: |
+          san="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          CGTERM_STRESS=1 make test-signal OBJDIR=build/sansignal CFLAGS="-O1 -g -Wall $san" SAN="$san" HARDEN_CFLAGS="-fPIE -U_FORTIFY_SOURCE"
       - name: Fuzzers (disk image, Telnet, ANSI)
         run: make fuzz FUZZ_SEED=${{ github.run_number }}
 
@@ -55,13 +61,15 @@ jobs:
       - name: Install cross toolchain
         run: |
           sudo apt-get update
-          sudo apt-get install -y gcc-mingw-w64-i686 zip rsync
+          sudo apt-get install -y gcc-mingw-w64-i686 cmake zip rsync nsis p7zip-full
       - name: Cross-compile the release package
         run: bash scripts/cross-compile-win.sh
+      - name: Build and verify the per-user Signal installer
+        run: python3 scripts/package-signal-windows.py
       - name: Check the package contents
         run: |
           unzip -l dist/CGTerm-3.0-win32.zip > zip.txt
-          for f in cgterm.exe SDL.dll assets/startup.ans assets/help.txt licenses/CGTerm-LICENSE.txt licenses/SDL-COPYING.txt; do
+          for f in cgterm.exe cgterm-signal.exe assets/fonts/signal.bmp SDL.dll assets/startup.ans assets/help.txt licenses/CGTerm-LICENSE.txt licenses/SDL-COPYING.txt; do
             grep -q "win32/$f" zip.txt || { echo "missing from the zip: $f"; exit 1; }
           done
 
@@ -75,7 +83,7 @@ jobs:
       - name: Build
         run: make
       - name: Regression tests
-        run: make test
+        run: make test test-signal test-tls
 
   windows-mingw:
     runs-on: windows-latest
@@ -93,7 +101,18 @@ jobs:
             mingw-w64-x86_64-gcc
             mingw-w64-x86_64-make
             mingw-w64-x86_64-SDL
+            mingw-w64-x86_64-curl
             mingw-w64-x86_64-libopenmpt
             mingw-w64-x86_64-pkg-config
       - name: Build
         run: mingw32-make
+      - name: Temporary Credential Manager round trip
+        run: mingw32-make test-vault
+      - name: Start Signal with a temporary profile
+        run: |
+          mkdir -p build/preview
+          export APPDATA="$(cygpath -w "$PWD/build/preview")"
+          export CGTERM_ORBIT_PREVIEW="$(cygpath -w "$PWD/build/preview/signal.png")"
+          SDL_VIDEODRIVER=dummy timeout 30s ./bin/cgterm-signal.exe -s
+          test -s build/preview/signal.png
+          test -f "build/preview/CGTerm Signal/cgterm.cfg"

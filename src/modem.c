@@ -1,8 +1,5 @@
 #include <stdio.h>
 #include <stdlib.h>
-#include <string.h>
-#include <math.h>
-#include <time.h>
 #include <SDL.h>
 #include "version.h"
 #include "sound.h"
@@ -13,702 +10,197 @@
 #include "timer.h"
 #include "gfx.h"
 #include "modem.h"
+#include "radio.h"
+#include "signal_logo.h"
+#include <string.h>
 
-#define SAMPLE_RATE 22050
-#define AMPLITUDE   14000
-#define PI 3.14159265358979323846
-
-
-/* ---- Simple RNG for typo simulation ---- */
-static unsigned int modem_rng = 0;
-static unsigned int modem_rand(void) {
-  modem_rng ^= modem_rng << 13;
-  modem_rng ^= modem_rng >> 17;
-  modem_rng ^= modem_rng << 5;
-  return modem_rng;
+int modem_playing(const ModemPlayer *p) {
+  /* Do not wait indefinitely if the audio device disappears. */
+  return p->pcm && timer_get_ticks() - p->started < p->duration + 1000 &&
+         (p->mixer ? music_sfx_playing() : sound_is_playing());
 }
 
+void modem_stop(ModemPlayer *p) {
+  if (!p->pcm) return;
+  /* Both backends borrow the PCM. Detach it from the audio thread first. */
+  if (p->mixer)
+    music_free_sfx(p->slot);
+  else if (p->slot >= 0)
+    sound_unregister_buffer(p->slot);
+  radio_duck(0);
+  free(p->pcm);
+  p->pcm = NULL;
+}
 
-/* ---- Typing simulation ---- */
+int modem_start(ModemPlayer *p, const char *number, enum ModemTrack track) {
+  modem_stop(p);
+  p->duration = modem_duration(track);
+  const unsigned bytes = p->duration * MODEM_RATE / 1000 * sizeof *p->pcm;
+  if (!cfg_sound || !(p->pcm = modem_render(number, track))) return 0;
+  radio_duck(1);
+  p->slot = music_load_sfx_raw(p->pcm, bytes);
+  p->mixer = p->slot >= 0;
+  if (p->mixer) {
+    music_play_sfx(p->slot);
+  } else {
+    p->slot = sound_register_buffer((Uint8 *)p->pcm, bytes);
+    if (p->slot >= 0) sound_start_sample(p->slot);
+  }
+  p->started = timer_get_ticks();
+  if (p->slot >= 0 && modem_playing(p)) return 1;
+  modem_stop(p);
+  return 0;
+}
 
-/* Type a single PETSCII character with screen update */
-static void type_char(int ch) {
-  ffd2(ch);
+/* Keep the cursor and window responsive, including between commands. */
+static int pause_dial(unsigned ms) {
+  unsigned start = timer_get_ticks();
+  do {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      if (ev.type == SDL_QUIT) exit(0);
+      if (ev.type == SDL_VIDEORESIZE) gfx_handle_resize(ev.resize.w, ev.resize.h);
+      if (ev.type == SDL_VIDEOEXPOSE) gfx_force_redraw();
+      if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) return 1;
+    }
+    gfx_vbl();
+    timer_delay(10);
+  } while (timer_get_ticks() - start < ms);
+  return 0;
+}
+
+static int type_command(const char *text, int delay) {
+  while (*text) {
+    ffd2((unsigned char)*text++);
+    if (pause_dial(delay + timer_get_ticks() % 37)) return 1;
+  }
+  ffd2(13);
   gfx_vbl();
-}
-
-/* Type a string one character at a time with random delays.
- * Returns 1 if ESC was pressed (abort), 0 otherwise. */
-static int type_string(const char *text, int min_delay, int max_delay) {
-  SDL_Event ev;
-  while (*text) {
-    int delay = min_delay + (int)(modem_rand() % (max_delay - min_delay + 1));
-    type_char((unsigned char)*text);
-    text++;
-    /* Pump events during delay */
-    {
-      unsigned int deadline = timer_get_ticks() + delay;
-      while (timer_get_ticks() < deadline) {
-        while (SDL_PollEvent(&ev)) {
-          if (ev.type == SDL_QUIT) exit(0);
-          if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)
-            return 1;
-        }
-        timer_delay(5);
-      }
-    }
-  }
   return 0;
 }
 
-/* Type a string with occasional typos and backspace corrections.
- * typo_chance: 1-in-N chance per character of making a typo.
- * Returns 1 if ESC pressed. */
-static int type_string_with_typos(const char *text, int min_delay, int max_delay,
-                                  int typo_chance) {
-  SDL_Event ev;
-  while (*text) {
-    int delay = min_delay + (int)(modem_rand() % (max_delay - min_delay + 1));
+/* The PETSCII lower/upper font displays ASCII lowercase as capitals. */
+static int initialize(const char *command) {
+  ffd2(5);
+  if (type_command(command, 38) || pause_dial(175)) return 1;
+  ffd2(0x1e);
+  print("ok\r");
+  return pause_dial(200);
+}
 
-    /* Maybe make a typo */
-    if (typo_chance > 0 && (int)(modem_rand() % typo_chance) == 0 && *text != '\r') {
-      /* Type a wrong character (nearby key) */
-      char wrong = (char)('A' + (modem_rand() % 26));  /* uppercase = lowercase on C64 */
-      type_char((unsigned char)wrong);
+static void dial_line(int x, int y, int color, const char *s) {
+  gfx_setcursxy(x, y);
+  gfx_fgcolor(color);
+  print_ascii((const unsigned char *)s);
+}
 
-      /* Pause — realize the mistake */
-      {
-        unsigned int pause_end = timer_get_ticks() + 200 + (modem_rand() % 300);
-        while (timer_get_ticks() < pause_end) {
-          while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) exit(0);
-            if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)
-              return 1;
+/* Draw in the native character plane. The shaded blocks, dial tones and
+ * training phases are local effects, never an assertion of carrier. */
+static void dial_panel(const ModemPlayer *p, const char *status, const char *hint) {
+  int x = gfx_cursx, y = gfx_cursy, fg = gfx_get_fgcolor();
+  unsigned ms = p ? timer_get_ticks() - p->started : 0;
+  int peak = 0, base = (cfg_columns - 40) / 2;
+  if (p) {
+    status = ms < MODEM_DIAL     ? "DIAL TONE"
+             : ms < MODEM_RING   ? "DTMF"
+             : ms < MODEM_ANSWER ? "RINGBACK"
+             : ms < MODEM_MENU   ? "ANSWER TONE"
+             : ms < MODEM_PROBE  ? "V.8 MENU"
+             : ms < MODEM_TRAIN  ? "LINE PROBE"
+                                 : "TRAINING";
+    if (ms < p->duration) {
+      unsigned end = ms * MODEM_RATE / 1000;
+      for (unsigned i = end > 800 ? end - 800 : 0; i < end; i++)
+        if (abs(p->pcm[i]) > peak) peak = abs(p->pcm[i]);
+    }
+  }
+  char line[48];
+  snprintf(line, sizeof line, "%-14.14s", status);
+  dial_line(base + 2, 20, COLOR_LTGREEN, line);
+  for (int i = 0; i < 20; i++) {
+    int lit = peak > i * 1150;
+    gfx_fgcolor(!lit ? COLOR_DKGRAY : i < 12 ? COLOR_CYAN : i < 17 ? COLOR_LTGREEN : COLOR_YELLOW);
+    gfx_setcursxy(base + 17 + i, 20);
+    gfx_draw_char(lit ? 160 : 102);
+  }
+  snprintf(line, sizeof line, "%-36.36s", hint);
+  dial_line(base + 2, 22, COLOR_LTGRAY, line);
+  gfx_setcursxy(x, y);
+  gfx_fgcolor(fg);
+}
+static void dial_screen(const char *host, int port) {
+  int base = (cfg_columns - 40) / 2;
+  static const int colors[] = {COLOR_WHITE, COLOR_LTGRAY, COLOR_CYAN, COLOR_LTBLUE,
+                               COLOR_BLUE,  COLOR_PURPLE, COLOR_LTRED};
+  gfx_setfont(1);
+  gfx_bgcolor(COLOR_BLACK);
+  ffd2(147);
+  ffd2(0x92);
+  for (int shadow = 1; shadow >= 0; shadow--)
+    for (int row = 0; row < 7; row++) {
+      gfx_fgcolor(shadow ? COLOR_DKGRAY : colors[row]);
+      for (int c = 0; c < 6; c++)
+        for (int col = 0; col < 5; col++)
+          if (signal_letters[c][row] & (16 >> col)) {
+            gfx_setcursxy(base + 2 + c * 6 + col + shadow, 1 + row + shadow);
+            gfx_draw_char(shadow ? 102 : 160);
           }
-          timer_delay(5);
-        }
-      }
-
-      /* Backspace to fix it */
-      type_char(0x14);  /* PETSCII delete/backspace */
-      {
-        unsigned int pause_end = timer_get_ticks() + 80 + (modem_rand() % 120);
-        while (timer_get_ticks() < pause_end) {
-          while (SDL_PollEvent(&ev)) {
-            if (ev.type == SDL_QUIT) exit(0);
-            if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)
-              return 1;
-          }
-          timer_delay(5);
-        }
-      }
     }
-
-    /* Type the correct character */
-    type_char((unsigned char)*text);
-    text++;
-
-    /* Delay between keystrokes */
-    {
-      unsigned int deadline = timer_get_ticks() + delay;
-      while (timer_get_ticks() < deadline) {
-        while (SDL_PollEvent(&ev)) {
-          if (ev.type == SDL_QUIT) exit(0);
-          if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)
-            return 1;
-        }
-        timer_delay(5);
-      }
-    }
-  }
-  return 0;
+  char text[96];
+  snprintf(text, sizeof text, " TERMINAL V" CGTERM_VERSION_LABEL " %-7.7s %dx%d ",
+           profile_encoding(cfg_display), cfg_columns, cfg_rows);
+  rvson = 1;
+  dial_line(base + 2, 9, COLOR_CYAN, text);
+  rvson = 0;
+  char portstr[12];
+  snprintf(portstr, sizeof portstr, ":%d", port);
+  int limit = cfg_columns - 4 - (int)strlen(portstr);
+  int trim = (int)strlen(host) > limit;
+  snprintf(text, sizeof text, "%.*s%s%s", limit - (trim ? 3 : 0), host, trim ? "..." : "", portstr);
+  dial_line(2, 11, COLOR_LTGRAY, text);
+  gfx_setcursxy(0, 13);
+  dial_panel(NULL, "INITIALIZING", "ESC  Cancel call");
 }
-
-
-/* ---- Tone generation helpers ---- */
-
-static int gen_tone(Sint16 *buf, int offset, int num_samples,
-                    double freq1, double amp1,
-                    double freq2, double amp2) {
-  int i;
-  for (i = 0; i < num_samples; i++) {
-    double t = (double)(offset + i) / SAMPLE_RATE;
-    double val = amp1 * sin(2.0 * PI * freq1 * t);
-    if (freq2 > 0)
-      val += amp2 * sin(2.0 * PI * freq2 * t);
-    if (val > 32000) val = 32000;
-    if (val < -32000) val = -32000;
-    buf[offset + i] = (Sint16)val;
-  }
-  return offset + num_samples;
-}
-
-static int gen_silence(Sint16 *buf, int offset, int num_samples) {
-  memset(buf + offset, 0, num_samples * sizeof(Sint16));
-  return offset + num_samples;
-}
-
-
-/* ---- Pseudo-random noise generator for QAM simulation ---- */
-static unsigned int carrier_rng = 0x12345678;
-static double carrier_noise(void) {
-  /* XorShift32 -> map to -1.0 .. +1.0 */
-  carrier_rng ^= carrier_rng << 13;
-  carrier_rng ^= carrier_rng >> 17;
-  carrier_rng ^= carrier_rng << 5;
-  return ((double)(carrier_rng & 0xFFFF) / 32768.0) - 1.0;
-}
-
-/* DTMF frequency table: index 0-9 for digits '0'-'9' */
-static const double dtmf_low[]  = {941, 697, 697, 697, 770, 770, 770, 852, 852, 852};
-static const double dtmf_high[] = {1336, 1209, 1336, 1477, 1209, 1336, 1477, 1209, 1336, 1477};
-
-/* Generate one DTMF digit tone + gap */
-static int gen_dtmf_digit(Sint16 *buf, int offset, char digit) {
-  int tone_samples = SAMPLE_RATE / 10;    /* 100ms tone */
-  int gap_samples = SAMPLE_RATE / 15;     /* ~67ms gap */
-  if (digit >= '0' && digit <= '9') {
-    int idx = digit - '0';
-    offset = gen_tone(buf, offset, tone_samples,
-                      dtmf_low[idx], AMPLITUDE * 0.45,
-                      dtmf_high[idx], AMPLITUDE * 0.45);
-    offset = gen_silence(buf, offset, gap_samples);
-  }
-  return offset;
-}
-
-/* Derive a deterministic fake phone number from hostname.
- * e.g. "bbs.retrohack.se" -> "512-738-4291" */
-static void hostname_to_phone(const char *host, char *phone, int maxlen) {
-  unsigned long hash = 5381;
-  const char *p = host;
-  while (*p) { hash = hash * 33 + (unsigned char)*p; p++; }
-  snprintf(phone, maxlen, "%03d-%03d-%04d",
-           200 + (int)(hash % 800),
-           200 + (int)((hash / 800) % 800),
-           (int)((hash / 640000) % 10000));
-}
-
-
-/* ---- Realistic V.34 carrier/handshake ---- */
-/* Based on ITU V.8/V.34 specification phases:
- *   1. CNG tone (1100 Hz calling tone)
- *   2. CED/ANSam (2100 Hz answer tone with phase reversals)
- *   3. V.8 negotiation (V.21 FSK modulation ~1080-1850 Hz)
- *   4. Line probing (frequency sweep across 150-3750 Hz)
- *   5. Equalizer training (THE SCREECH — band-limited QAM noise at 1800 Hz)
- *   6. Final sync and speaker mute
- */
-static int gen_carrier(Sint16 *buf, int offset, int num_samples) {
-  int i;
-  double total_dur = (double)num_samples / SAMPLE_RATE;
-
-  /* Accumulating phase for FM synthesis (prevents clicks) */
-  double phase1 = 0, phase2 = 0, phase3 = 0;
-  double noise_phase = 0;
-
-  carrier_rng = 0xDEADBEEF;  /* deterministic seed */
-
-  for (i = 0; i < num_samples; i++) {
-    double t = (double)i / SAMPLE_RATE;
-    double pos = t / total_dur;  /* 0.0 to 1.0 progress */
-    double val = 0;
-    double dt = 1.0 / SAMPLE_RATE;
-
-    /* Phase 1 (0-5%): CNG calling tone — 1100 Hz (~0.35s) */
-    if (pos < 0.05) {
-      double fade = (pos < 0.01) ? pos / 0.01 : 1.0;
-      phase1 += 2.0 * PI * 1100.0 * dt;
-      val = AMPLITUDE * 0.65 * fade * sin(phase1);
-    }
-
-    /* Phase 2 (5-18%): Answer tone — 2100 Hz with phase reversals (~0.9s) */
-    else if (pos < 0.18) {
-      double sub_t = t - total_dur * 0.05;
-      int reversal_count = (int)(sub_t / 0.45);
-      double sign = (reversal_count % 2 == 0) ? 1.0 : -1.0;
-      phase1 += 2.0 * PI * 2100.0 * dt;
-      val = AMPLITUDE * 0.75 * sign * sin(phase1);
-    }
-
-    /* Phase 3 (18-25%): V.8 negotiation — V.21 FSK warble (~0.5s) */
-    else if (pos < 0.25) {
-      /* V.21 channel 2: mark=1650 Hz, space=1850 Hz
-       * Switching at ~300 baud (data-like pattern) */
-      double sub_t = t - total_dur * 0.18;
-      double bit_sel = sin(2.0 * PI * 150.0 * sub_t);
-      double freq_v = (bit_sel > 0) ? 1650.0 : 1850.0;
-      phase2 += 2.0 * PI * freq_v * dt;
-      {
-        double bit_sel2 = sin(2.0 * PI * 130.0 * sub_t + 1.0);
-        double freq2 = (bit_sel2 > 0) ? 1080.0 : 1180.0;
-        phase3 += 2.0 * PI * freq2 * dt;
-      }
-      val = AMPLITUDE * 0.45 * (sin(phase2) * 0.6 + sin(phase3) * 0.4);
-    }
-
-    /* Phase 4 (25-35%): Line probing — sweep tones across 150-3750 Hz (~0.7s) */
-    else if (pos < 0.35) {
-      double sub_pos = (pos - 0.25) / 0.10;
-      /* Sweep up then down */
-      double sweep;
-      if (sub_pos < 0.45) {
-        sweep = 150.0 + (3750.0 - 150.0) * (sub_pos / 0.45);
-      } else if (sub_pos < 0.55) {
-        sweep = 3750.0;  /* hold briefly at top */
-      } else {
-        sweep = 3750.0 - (3750.0 - 150.0) * ((sub_pos - 0.55) / 0.45);
-      }
-      phase1 += 2.0 * PI * sweep * dt;
-      /* Add second sweep at different rate for richness */
-      double sweep2 = 3750.0 - sweep + 150.0;
-      phase2 += 2.0 * PI * sweep2 * dt * 0.3;
-      val = AMPLITUDE * 0.5 * (sin(phase1) * 0.7 + sin(phase2) * 0.3);
-    }
-
-    /* Phase 5 (35-90%): THE SCREECH — equalizer training. (~3.85s of pure screech!)
-     * Band-limited pseudo-random QAM noise centered at 1800 Hz.
-     * This is the iconic modem sound. */
-    else if (pos < 0.90) {
-      /* Generate pseudo-random BPSK/QAM-like signal:
-       * carrier at 1800 Hz, modulated by pseudo-random symbols
-       * at ~3429 baud (V.34 symbol rate). Band-limited to 300-3400 Hz. */
-      double sub_t = t - total_dur * 0.35;
-      double symbol_rate = 3429.0;
-      double symbol_phase = fmod(sub_t * symbol_rate, 1.0);
-
-      /* New random symbol at each symbol boundary */
-      if (symbol_phase < dt * symbol_rate) {
-        carrier_noise();  /* advance RNG */
-      }
-
-      /* QAM-like: random phase/amplitude modulation of 1800 Hz carrier */
-      noise_phase += 2.0 * PI * 1800.0 * dt;
-      {
-        double n1 = carrier_noise();
-        double n2 = carrier_noise();
-        /* Shaped noise: band-pass around 1800 Hz by mixing with carrier */
-        double signal = n1 * sin(noise_phase) + n2 * cos(noise_phase);
-        /* Add some tonal components for that characteristic "singing" quality */
-        double tonal = 0.15 * sin(2.0 * PI * 1200.0 * t + n1 * 2.0)
-                     + 0.12 * sin(2.0 * PI * 2400.0 * t + n2 * 1.5);
-        val = AMPLITUDE * 0.55 * (signal * 0.75 + tonal * 0.25);
-      }
-    }
-
-    /* Phase 6 (90-100%): Final sync burst then fade to silence */
-    else {
-      double sub_pos = (pos - 0.90) / 0.10;
-      double fade = (1.0 - sub_pos);
-      fade = fade * fade;  /* quadratic fade for natural decay */
-      noise_phase += 2.0 * PI * 1800.0 * dt;
-      {
-        double n1 = carrier_noise();
-        double signal = n1 * sin(noise_phase);
-        /* Brief scrambled burst fading out */
-        val = AMPLITUDE * 0.45 * fade * signal;
-      }
-    }
-
-    if (val > 32000) val = 32000;
-    if (val < -32000) val = -32000;
-    buf[offset + i] = (Sint16)val;
-  }
-  return offset + num_samples;
-}
-
-
-/* ---- Scanline CRT effect ---- */
-static void modem_draw_scanlines(void) {
-  /* Draw faint dark lines every other row on the menu surface
-   * for a CRT monitor effect */
-  SDL_Surface *scr = SDL_GetVideoSurface();
-  if (scr) {
-    int y;
-    SDL_LockSurface(scr);
-    for (y = 0; y < scr->h; y += 2) {
-      /* Darken every other line by writing semi-dark pixels */
-      Uint8 *row = (Uint8 *)scr->pixels + y * scr->pitch;
-      int x;
-      for (x = 0; x < scr->w * scr->format->BytesPerPixel; x += scr->format->BytesPerPixel) {
-        /* Reduce each channel by ~25% */
-        if (scr->format->BytesPerPixel == 4) {
-          row[x]   = row[x] * 3 / 4;
-          row[x+1] = row[x+1] * 3 / 4;
-          row[x+2] = row[x+2] * 3 / 4;
-        }
-      }
-    }
-    SDL_UnlockSurface(scr);
-  }
-}
-
-
-/* ---- Check for ESC during audio playback ---- */
-static int pump_events_check_esc(void) {
-  SDL_Event ev;
-  while (SDL_PollEvent(&ev)) {
-    if (ev.type == SDL_QUIT) exit(0);
-    if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE)
-      return 1;
-  }
-  return 0;
-}
-
-
-/* ---- Main modem simulation ---- */
 
 int modem_connect(const char *host, int port, void (*status)(int, char *)) {
-  char atdt_addr[128];
-  char phone[32];
-  Sint16 *audio_buf;
-  int sample_id;
-  int used_mixer = 0;
-  int offset;
-  int total_samples;
-  int ndigits, di;
-  unsigned int play_start;
-  int ring1_ms, ring2_ms;
-  int aborted = 0;
-  int skipped = 0;   /* ESC during the dial audio: skip ahead, stay connected */
-  int showed_ring1 = 0, showed_ring2 = 0;
-  int already_connected = 0;
+  if (!cfg_modem) return net_connect(host, port, status);
 
-  /* If modem simulation disabled, connect directly */
-  if (!cfg_modem) {
-    return net_connect(host, port, status);
-  }
+  int font = gfx_get_font();
+  int color = gfx_get_fgcolor();
+  unsigned char reverse = rvson;
+  char number[MODEM_DIGITS + 1], command[24];
+  ModemPlayer player = {0};
+  int failed = 1;
 
-  /* Pre-flight happens AFTER the modem terminal is drawn,
-   * but BEFORE the audio plays. See below after ATDT. */
+  modem_phone(host, port, number);
+  snprintf(command, sizeof command, "atdt%s", number);
+  dial_screen(host, port);
+  if (pause_dial(250) || initialize("atz") || initialize("ate1v1m1x4")) goto finish;
+  ffd2(5);
+  dial_panel(NULL, "COMMAND MODE", "ESC  Cancel call");
+  if (type_command(command, 67)) goto finish;
 
-  /* Seed RNG */
-  modem_rng = (unsigned int)time(NULL) ^ timer_get_ticks();
-  if (modem_rng == 0) modem_rng = 12345;
-
-  /* Build the ATDT address: just hostname (no port, user said ignore it) */
-  snprintf(atdt_addr, sizeof(atdt_addr), "%s", host);
-
-  /* ---- OLDSKOOL TERMINAL LOOK ---- */
-  gfx_bgcolor(COLOR_BLACK);
-  ffd2(147);  /* clear screen */
-  gfx_setcursxy(0, 0);
-  gfx_vbl();
-  modem_draw_scanlines();
-  SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-
-  /* ---- Status bar at bottom (reverse video, cyan on blue) ---- */
-  {
-    int si;
-    gfx_setcursxy(0, 24);
-    ffd2(0x9a);  /* light blue text */
-    ffd2(0x12);  /* reverse on */
-    print(" com1: 9600,8,n,1 ");
-    {
-      int pad = cfg_columns - 18 - (int)(sizeof("cgterm " CGTERM_VERSION " ") - 1);
-      for (si = 0; si < pad; si++) ffd2(' ');
+  /* Esc during typing cancels. Once ATDT has been submitted, Esc only
+   * skips the sound. Opening TCP after playback protects BBS login timers. */
+  if (modem_start(&player, number, HANDSHAKE)) {
+    while (modem_playing(&player)) {
+      dial_panel(&player, NULL, "ESC  Skip modem audio");
+      if (pause_dial(40)) break;
     }
-    print("cgterm " CGTERM_VERSION " ");
-    ffd2(0x92);  /* reverse off */
-    gfx_setcursxy(0, 0);
-    gfx_vbl();
-    modem_draw_scanlines();
-    SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
+    modem_stop(&player);
   }
-
-  /* ---- Rainbow title ---- */
-  /* C = red, G = orange, T = yellow, E = green, R = cyan, M = blue */
-  ffd2(0x1c); print("c");  /* red */
-  ffd2(0x81); print("g");  /* orange */
-  ffd2(0x9e); print("t");  /* yellow */
-  ffd2(0x1e); print("e");  /* green */
-  ffd2(0x9f); print("r");  /* cyan */
-  ffd2(0x1f); print("m");  /* blue */
-  ffd2(0x05); /* white */
-  print(" terminal v" CGTERM_VERSION "\x0d");
-
-  /* Separator line — full width */
-  {
-    int si;
-    ffd2(0x9a);  /* light blue */
-    for (si = 0; si < cfg_columns; si++) ffd2('-');
-    ffd2(0x0d);
-  }
+  dial_panel(NULL, "CONNECTING", "Opening network connection...");
   gfx_vbl();
-  modem_draw_scanlines();
-  SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-  timer_delay(300);
-
-  /* ---- Phase 1: ATZ (white text, human typing speed) ---- */
-  ffd2(0x05);  /* white */
-  if (type_string("atz", 100, 250)) goto aborted;
-  type_char(0x0d);
-  timer_delay(400 + modem_rand() % 300);
-
-  /* Modem response: OK (green = modem responses) */
-  ffd2(0x1e);  /* green */
-  print("ok\x0d");
+  failed = net_connect(host, port, status) != 0;
+finish:
+  dial_panel(NULL, failed ? "NO CARRIER" : "ONLINE", "");
+  ffd2(failed ? 0x1c : 0x1e);
+  print(failed ? "\rno carrier\r" : "\rconnect\r");
+  pause_dial(failed ? 900 : 200);
+  gfx_setfont(font);
+  gfx_fgcolor(color);
+  ffd2(147);
+  rvson = reverse;
   gfx_vbl();
-  timer_delay(300);
-
-  /* AT init string (white = user typing) */
-  ffd2(0x05);  /* white */
-  if (type_string("ats0=0e1v1x4&c1&d2", 40, 120)) goto aborted;
-  type_char(0x0d);
-  timer_delay(300 + modem_rand() % 200);
-  ffd2(0x1e);  /* green */
-  print("ok\x0d");
-  gfx_vbl();
-  timer_delay(400 + modem_rand() % 300);
-
-  /* (the animated phone book that used to scroll here confused callers and
-   * added seconds to every dial; the bookmark list is one key away anyway) */
-
-  /* ---- Phase 2: ATDT command (white = user typing, slower) ---- */
-  ffd2(0x05);  /* white */
-  if (type_string("atdt ", 80, 200)) goto aborted;
-
-  /* hostname — uppercase in code = lowercase on C64 screen */
-  {
-    char upper_addr[128];
-    int ai;
-    strncpy(upper_addr, atdt_addr, sizeof(upper_addr) - 1);
-    upper_addr[sizeof(upper_addr) - 1] = 0;
-    for (ai = 0; upper_addr[ai]; ai++) {
-      if (upper_addr[ai] >= 'a' && upper_addr[ai] <= 'z')
-        upper_addr[ai] = upper_addr[ai] - 'a' + 'A';
-    }
-    if (type_string_with_typos(upper_addr, 60, 200, 10)) goto aborted;
-  }
-
-  type_char(0x0d);
-  gfx_vbl();
-  modem_draw_scanlines();
-  SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-
-  /* The real TCP connection is made only when the "modem" answers (see
-   * connect_now below). Connecting first and playing twenty seconds of
-   * theatre afterwards made boards start their login timers while the
-   * caller was still listening to the screech, and some hung up. */
-
-  /* ---- Phase 3: Generate and play modem audio ---- */
-
-  /* Derive a fake phone number from hostname for DTMF tones */
-  hostname_to_phone(host, phone, sizeof(phone));
-  ndigits = 0;
-  for (di = 0; phone[di]; di++) {
-    if (phone[di] >= '0' && phone[di] <= '9') ndigits++;
-  }
-
-  /* Audio layout:
-   * - dial tone:    1.0 sec
-   * - DTMF digits:  ndigits * ~167ms
-   * - pause:        0.5 sec
-   * - ring 1:       2.0 sec tone + 2.0 sec silence
-   * - ring 2:       2.0 sec tone + 0.8 sec silence
-   * - carrier:      7.0 sec (extended for realistic negotiation)
-   */
-  total_samples = (int)(SAMPLE_RATE * 1.0)
-                + ndigits * (SAMPLE_RATE / 10 + SAMPLE_RATE / 15)
-                + (int)(SAMPLE_RATE * 0.5)
-                + (int)(SAMPLE_RATE * 2.0) + (int)(SAMPLE_RATE * 2.0)
-                + (int)(SAMPLE_RATE * 2.0) + (int)(SAMPLE_RATE * 0.8)
-                + (int)(SAMPLE_RATE * 7.0);
-
-  audio_buf = (Sint16 *)malloc(total_samples * sizeof(Sint16));
-  if (!audio_buf) {
-    goto connect_now;   /* no audio: just dial */
-  }
-
-  offset = 0;
-
-  /* Dial tone: 350Hz + 440Hz */
-  offset = gen_tone(audio_buf, offset, (int)(SAMPLE_RATE * 1.0),
-                    350.0, AMPLITUDE * 0.35, 440.0, AMPLITUDE * 0.35);
-
-  /* DTMF digits — play the fake phone number derived from hostname */
-  for (di = 0; phone[di]; di++) {
-    if (phone[di] >= '0' && phone[di] <= '9') {
-      offset = gen_dtmf_digit(audio_buf, offset, phone[di]);
-    }
-  }
-
-  /* Pause after dialing */
-  offset = gen_silence(audio_buf, offset, (int)(SAMPLE_RATE * 0.5));
-
-  /* Ring 1: 440Hz + 480Hz for 2 sec */
-  ring1_ms = (offset * 1000) / SAMPLE_RATE;
-  offset = gen_tone(audio_buf, offset, (int)(SAMPLE_RATE * 2.0),
-                    440.0, AMPLITUDE * 0.3, 480.0, AMPLITUDE * 0.3);
-
-  /* Silence between rings */
-  offset = gen_silence(audio_buf, offset, (int)(SAMPLE_RATE * 2.0));
-
-  /* Ring 2 */
-  ring2_ms = (offset * 1000) / SAMPLE_RATE;
-  offset = gen_tone(audio_buf, offset, (int)(SAMPLE_RATE * 2.0),
-                    440.0, AMPLITUDE * 0.3, 480.0, AMPLITUDE * 0.3);
-
-  /* Short silence before carrier */
-  offset = gen_silence(audio_buf, offset, (int)(SAMPLE_RATE * 0.8));
-
-  /* Carrier handshake: 7 seconds of V.34 negotiation */
-  offset = gen_carrier(audio_buf, offset, (int)(SAMPLE_RATE * 7.0));
-
-  total_samples = offset;
-
-  /* Register and play — try SDL_mixer first, fall back to old system */
-  sample_id = music_load_sfx_raw(audio_buf, total_samples * sizeof(Sint16));
-  if (sample_id >= 0) {
-    /* SDL_mixer path */
-    used_mixer = 1;
-    music_play_sfx(sample_id);
-  } else {
-    /* Old sound system fallback */
-    sample_id = sound_register_buffer((Uint8 *)audio_buf,
-                                      total_samples * sizeof(Sint16));
-    if (sample_id < 0) {
-      free(audio_buf);
-      goto connect_now;   /* no audio device: just dial */
-    }
-    sound_play_sample(sample_id);
-  }
-  play_start = timer_get_ticks();
-
-  /* ---- Phase 4: Sync loop — show RING... at right times ---- */
-  while ((music_sfx_playing() || sound_is_playing()) && !aborted) {
-    unsigned int elapsed_ms = timer_get_ticks() - play_start;
-
-    /* ESC skips the rest of the dial soundtrack; the pre-flight
-     * connection is already up, so go straight to CONNECT instead of
-     * reporting "no carrier" while actually online. */
-    if (pump_events_check_esc()) { skipped = 1; break; }
-
-    if (!showed_ring1 && (int)elapsed_ms >= ring1_ms) {
-      ffd2(0x1e);  /* green — modem response */
-      print("ring\x0d");
-      gfx_vbl();
-      showed_ring1 = 1;
-    }
-    if (!showed_ring2 && (int)elapsed_ms >= ring2_ms) {
-      ffd2(0x1e);  /* green */
-      print("ring\x0d");
-      gfx_vbl();
-      showed_ring2 = 1;
-    }
-
-    gfx_vbl();
-    modem_draw_scanlines();
-    SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-    timer_delay(20);
-  }
-
-  /* Cleanup audio.
-   * SDL_mixer path: music_free_sfx() does not own audio_buf, so free it here.
-   * Raw-sound path: the buffer was registered with the sound subsystem, whose
-   * callback thread may still be reading it — sound_free_buffer() stops
-   * playback under SDL_LockAudio and frees the buffer, so we must NOT also
-   * free(audio_buf) (that was a wrong-subsystem free + potential UAF/leak). */
-  if (used_mixer) {
-    if (sample_id >= 0) {
-      music_free_sfx(sample_id);
-    }
-    free(audio_buf);
-  } else {
-    if (sample_id >= 0) {
-      sound_free_buffer(sample_id);
-    } else {
-      free(audio_buf);
-    }
-  }
-
-  if (aborted) {
-    goto aborted;
-  }
-
-  /* ---- Phase 5: the far end answers: connect for real, then CONNECT ---- */
-connect_now:
-  if (net_connect(host, port, status) != 0) {
-    /* board down / refused / unreachable: a modem would report it so */
-    ffd2(0x1c);  /* red */
-    print("\x0d no carrier\x0d");
-    ffd2(0x05);
-    gfx_vbl();
-    modem_draw_scanlines();
-    SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-    timer_delay(1500);
-    gfx_bgcolor(COLOR_BLACK);
-    gfx_fgcolor(COLOR_WHITE);
-    ffd2(0x05);
-    ffd2(147);
-    gfx_vbl();
-    return 1;
-  }
-  already_connected = 1;
-  (void)skipped;
-  ffd2(0x1e);  /* green — modem response */
-  print("connect 9600\x0d\x0d");
-  gfx_vbl();
-  timer_delay(150);
-
-  /* Separator */
-  {
-    int si;
-    ffd2(0x9a);  /* light blue */
-    for (si = 0; si < cfg_columns; si++) ffd2('-');
-    ffd2(0x0d);
-  }
-
-  ffd2(0x9f);  /* cyan */
-  print(" carrier detected - negotiating...\x0d");
-  gfx_vbl();
-  timer_delay(150);
-  ffd2(0x1e);  /* green */
-  print(" connection established.\x0d\x0d");
-  gfx_vbl();
-  timer_delay(200);
-
-  ffd2(0x05);  /* white */
-  print(" connecting to ");
-  {
-    char upper_h[64];
-    int hi;
-    snprintf(upper_h, sizeof(upper_h), "%s:%d", host, port);
-    for (hi = 0; upper_h[hi]; hi++) {
-      if (upper_h[hi] >= 'a' && upper_h[hi] <= 'z')
-        upper_h[hi] = upper_h[hi] - 'a' + 'A';
-    }
-    print(upper_h);
-  }
-  print("...\x0d");
-  gfx_vbl();
-  modem_draw_scanlines();
-  SDL_UpdateRect(SDL_GetVideoSurface(), 0, 0, 0, 0);
-
-  /* Restore normal colors */
-  gfx_bgcolor(COLOR_BLACK);
-  gfx_fgcolor(COLOR_WHITE);
-  ffd2(0x05);
-  ffd2(147);  /* clear screen */
-  gfx_vbl();
-
-  /* Flush any stale SDL events from the modem sequence
-   * (prevents phantom keypresses on Windows) */
-  {
-    SDL_Event flush_ev;
-    while (SDL_PollEvent(&flush_ev)) { /* discard */ }
-  }
-
-  return 0;  /* connected at connect_now */
-
-aborted:
-  /* ESC while "typing": nothing was dialled yet, nothing to hang up */
-  if (already_connected) {
-    net_disconnect();
-  }
-  ffd2(0x1c);  /* red */
-  print("\x0d no carrier\x0d");
-  ffd2(0x05);  /* white */
-  gfx_vbl();
-  return 1;
+  return failed;
 }

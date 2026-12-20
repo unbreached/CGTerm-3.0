@@ -9,10 +9,14 @@
 #include <stdlib.h>
 #include <string.h>
 #include <math.h>
+#include <SDL.h>
+#include "music.h"
+#include "radio.h"
+#include "paths.h"
+#include "sound.h"
 
 #if defined(WINDOWS) && defined(HAVE_SDL_MIXER)
 
-#include <SDL.h>
 #include <SDL_mixer.h>
 
 static Mix_Music *current_music = NULL;
@@ -30,6 +34,7 @@ int music_init(void) {
     return 1;
   }
   Mix_AllocateChannels(4);
+  Mix_SetPostMix(radio_mix, NULL);
   music_initok = 1;
   printf("[+] SDL_mixer initialized (XM/MOD/IT support via libmikmod)\n");
   return 0;
@@ -166,9 +171,7 @@ void music_shutdown(void) {
 
 #ifdef USE_SIMPLE_AUDIO
 
-#include <SDL.h>
 #include <libopenmpt/libopenmpt.h>
-#include "sound.h"
 #define HAVE_OPENMPT
 
 static int music_initok = 0;
@@ -369,6 +372,7 @@ static void music_audio_callback(void *userdata, Uint8 *stream, int len) {
     }
   }
 
+  radio_mix(NULL, stream, len);
   sound_mix_into((Sint16 *)stream, len / 2);
 }
 
@@ -533,3 +537,24 @@ int music_sfx_playing(void) { return 0; }
 #endif /* USE_SIMPLE_AUDIO */
 
 #endif /* WINDOWS / !WINDOWS */
+
+/* Called on startup and when enabling audio after a muted launch. */
+int music_init_terminal(int volume) {
+  static int ready;
+  if (!ready) {
+    char bell[1024];
+    path_build_asset(bell, sizeof bell, "bell.wav");
+    music_preload_mikmod();
+    if (music_init() == 0) {
+      sound_bell = music_load_sfx(bell);
+      sound_set_sfx_hook(music_play_sfx);
+    } else if (sound_init() == 0) {
+      sound_bell = sound_load_sample(bell);
+    } else {
+      return 0;
+    }
+    ready = 1;
+  }
+  music_set_volume(volume);
+  return 1;
+}

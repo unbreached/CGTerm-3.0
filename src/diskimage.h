@@ -72,6 +72,13 @@ int di_blocks(ImageType type);      /* data blocks by geometry (683 / 1366 / 320
 int di_status(DiskImage *di, char *status);
 
 ImageFile *di_open(DiskImage *di, const unsigned char *rawname, FileType type, const char *mode);
+/* For device actions, require the exact closed entry and a complete
+ * sector chain. On success the caller frees *data, including empty files. */
+int di_read_entry(DiskImage *di, const unsigned char rawname[16], FileType type,
+                  TrackSector start, unsigned blocks, unsigned char **data);
+/* Build a private one-file disk for non-runnable data without writing it. */
+int di_wrap_entry(const unsigned char rawname[16], FileType type, const unsigned char *data,
+                  int bytes, unsigned char **image);
 int di_close(ImageFile *imgfile);
 int di_read(ImageFile *imgfile, unsigned char *buffer, int len);
 int di_write(ImageFile *imgfile, unsigned char *buffer, int len);

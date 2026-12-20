@@ -1,0 +1,22 @@
+#ifndef SIGNAL_FORMS_H
+#define SIGNAL_FORMS_H
+#include <SDL.h>
+void signal_menu_init(void);
+int signal_menu_event(SDL_Event *event);
+/* Returns the saved row, -1 on cancel or -2 on removal. */
+int signal_board_form(int index, const char *name, const char *host, int port, int mode,
+                      int remove);
+int signal_disk_format(void);
+void signal_macros(int send);
+void signal_folder(int which);
+void signal_about(void);
+void signal_dialer(int preview);
+void signal_radio(void);
+void signal_vice(void);
+void signal_ultimate(const char *dir, const char *name);
+void signal_notes(const char *name, const char *host, int port);
+int signal_post_speed(const char *file);
+int signal_script(const char *host, int port, int state);
+int signal_disk_prompt(const char *question, const char *info);
+void signal_help(void);
+#endif

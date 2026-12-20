@@ -4,14 +4,22 @@
 #include "login.h"
 
 /* ---- what login.c needs from the rest of the program ---- */
+static int bookmarked = 1;
+int cfg_find_bookmark(const char *host, int port) { (void)host; (void)port; return bookmarked ? 0 : -1; }
 static const char *script_text = "";
-const char *cfg_get_bookmark_login(const char *host, int port) { (void)host; (void)port; return script_text; }
+int cfg_login_state(const char *host, int port) { (void)host; (void)port; return !!*script_text; }
+int cfg_load_login(const char *host, int port, char *out) {
+  (void)host; (void)port; strcpy(out, script_text); return 1;
+}
+int ui_allow_login(void) { return 1; }
+void ui_login_warning(void) {}
 
 static char sent[1024];           /* everything the script queued for the board */
 static int pending = 0;           /* bytes "still draining" from the paste queue */
 void clipboard_queue_text(const char *t) { strncat(sent, t, sizeof(sent) - strlen(sent) - 1); pending = 1; }
 int clipboard_paste_pending(void) { return pending; }
 
+void clipboard_paste_clear(void) { pending = 0; }
 static unsigned int vclock = 0;
 unsigned int timer_get_ticks(void) { return vclock; }
 
@@ -78,6 +86,17 @@ int main(void) {
   board("a");
   idle(10);
   CHECK(sent[0] == 0 && !login_active(), "abort stops a waiting script (disconnect)");
+  bookmarked = 0;
+  start("s:private");
+  CHECK(!login_active() && !sent[0], "no auto-login from history after deleting a bookmark");
+  bookmarked = 1;
+  start("w:f;p:500;s:late");
+  vclock = ~0u - 250;
+  board("f");
+  idle(100);
+  CHECK(!sent[0], "a pause crossing the tick wrap waits");
+  idle(400);
+  CHECK(!strcmp(sent, "late"), "a pause completes across tick wrap");
   start("");
   CHECK(!login_active(), "no script, nothing to do");
 

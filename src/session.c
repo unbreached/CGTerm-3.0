@@ -22,6 +22,12 @@ static int capture_last = 0;
  * escape sequences survive for later replay or conversion. */
 static void capture_write_byte(int byte) {
   if (!capture) return;
+  /* A CR already ended this line. Consume its paired LF before stamping
+   * the next one, including when a pair arrives in separate reads. */
+  if (cfg_termmode == 1 && byte == 0x0A && capture_last == 0x0D) {
+    capture_last = byte;
+    return;
+  }
   if (capture_newline) {
     time_t now = time(NULL);
     struct tm *tm_info = localtime(&now);
@@ -29,21 +35,19 @@ static void capture_write_byte(int byte) {
       fprintf(capture, "[%02d:%02d:%02d] ", tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec);
     capture_newline = 0;
   }
-  if (cfg_termmode == 1 && byte == 0x0A && capture_last == 0x0D) {
-    capture_last = byte;          /* the LF of a CR LF pair: line already ended */
-    return;
-  }
   if (fputc(byte, capture) == EOF) {
+    session_capture_close();
     return;
   }
   capture_last = byte;
-  if (byte == 0x0D || (cfg_termmode == 0 && byte == 0x8D) || (cfg_termmode == 1 && byte == 0x0A)) {
-    fputc('\n', capture);
+  if ((cfg_display==ATARI_800 && byte==0x9b) || byte == 0x0D || (cfg_termmode == 0 && byte == 0x8D) || (cfg_termmode == 1 && byte == 0x0A)) {
+    if (byte != 0x0A) fputc('\n', capture);
     capture_newline = 1;
   }
 }
 
 int session_capture_open(const char *path) {
+  if (login_active()) return 0;
   if (capture) {
     return 1;
   }
@@ -62,11 +66,11 @@ int session_capture_open(const char *path) {
 #endif
   }
   /* append, never truncate: a logfile= capture must survive restarts */
-  if ((capture = fopen(capture_name, "ab")) == NULL) {
+  if ((capture = cfg_private_append(capture_name)) == NULL) {
     printf("Couldn't open capture file %s\n", capture_name);
     return 0;
   }
-  cfg_make_private(capture);   /* a capture records typed passwords too */
+  capture_last = 0;
   {
     time_t now = time(NULL);
     struct tm *tm_now = localtime(&now);
@@ -75,6 +79,10 @@ int session_capture_open(const char *path) {
     else snprintf(stamp, sizeof(stamp), "(no date)");
     fprintf(capture, "=== CGTerm capture %s %s ===\n", stamp,
             cfg_host ? cfg_host : "(not connected)");
+  }
+  if (ferror(capture) || fflush(capture)) {
+    session_capture_close();
+    return 0;
   }
   capture_newline = 1;
   return 1;
@@ -168,28 +176,30 @@ static int zs_hexval(int c) {
 /* Matches a complete ZRQINIT hex header: "**" ZDLE 'B', then 14 hex
  * digits = frame type 00, four flag bytes and a CRC-16 that checks out.
  * The old 6-byte prefix test fired on far less. */
+static int sentinel_pos;
+void session_reset_sentinel(void) { sentinel_pos = 0; }
+
 int session_zmodem_sentinel(int c) {
   static const unsigned char pat[4] = {'*', '*', 0x18, 'B'};
-  static int pos = 0;
   static unsigned char hex[14];
 
   if (c < 0) return 0;
-  if (pos < 4) {
-    if ((unsigned char)c == pat[pos]) {
-      ++pos;
+  if (sentinel_pos < 4) {
+    if ((unsigned char)c == pat[sentinel_pos]) {
+      ++sentinel_pos;
     } else {
       /* "***" keeps the two-star prefix alive; anything else restarts */
-      pos = ((unsigned char)c == '*') ? (pos >= 2 ? 2 : 1) : 0;
+      sentinel_pos = ((unsigned char)c == '*') ? (sentinel_pos >= 2 ? 2 : 1) : 0;
     }
     return 0;
   }
   if (zs_hexval(c) < 0) {
-    pos = ((unsigned char)c == '*') ? 1 : 0;
+    sentinel_pos = ((unsigned char)c == '*') ? 1 : 0;
     return 0;
   }
-  hex[pos - 4] = (unsigned char)c;
-  if (++pos < 18) return 0;
-  pos = 0;
+  hex[sentinel_pos - 4] = (unsigned char)c;
+  if (++sentinel_pos < 18) return 0;
+  sentinel_pos = 0;
   {
     unsigned char b[7];
     unsigned short crc = 0;

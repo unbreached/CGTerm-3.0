@@ -1,5 +1,10 @@
+#include <SDL.h>
 #define GFX_WIDTH 320
 #define GFX_HEIGHT 200
+#define GFX_HISTORY_LIMIT 20000
+void gfx_set_top_provider(int (*provider)(void));
+int gfx_terminal_top(void);
+void gfx_scroll_view(int rows);
 
 
 extern unsigned char *gfx_0400;
@@ -11,6 +16,7 @@ extern int gfx_cursdirection;
 
 
 int gfx_init(int fullscreen, char *appname);
+const SDL_Surface *gfx_petscii_rom(void);
 void gfx_setfont(int f);
 void gfx_toggle_font(void);
 int gfx_get_font(void);
@@ -34,6 +40,7 @@ void gfx_handle_resize(int w, int h);   /* SDL_VIDEORESIZE: snap to the nearest 
 void gfx_force_redraw(void);     /* re-present the whole surface (expose/focus regain) */
 void gfx_status_enable(int on);   /* call before gfx_init(): adds a status row under the screen */
 int gfx_status_enabled(void);
+void gfx_status_refresh(void);
 void gfx_status_set(const char *text, unsigned char fg, unsigned char bg);
 int gfx_screen_to_text(char *out, size_t outsz);
 #define gfx_setcursx(X) gfx_setcursxy((X), gfx_cursy)
@@ -53,6 +60,7 @@ void gfx_set_title(const char *title);
 void gfx_toggle_fullscreen(void);
 void gfx_reload_charset(void);
 void gfx_set_columns(int cols);
+int gfx_select_tab(int slot, int fresh, int cols, int profile);
 void gfx_set_offset(int offset);
 void gfx_copy_rect(int rect_x, int rect_y, int rect_w, int rect_h, unsigned char *rect_0400, unsigned char *rect_d800);
 void gfx_clear_rect(int rect_x, int rect_y, int rect_w, int rect_h);
@@ -69,3 +77,7 @@ void gfx_fill_cells(int x, int y, int count, int fg, int bg);
 void gfx_scroll_region(int top, int bottom, int n, int fg, int bg);
 void gfx_insert_cells(int x, int y, int n, int fg, int bg);
 void gfx_delete_cells(int x, int y, int n, int fg, int bg);
+
+/* Optional application chrome, kept outside the 25-row terminal grid. */
+void gfx_set_status_renderer(void (*renderer)(SDL_Surface *, int, int, int), int rows);
+int gfx_has_status_renderer(void);

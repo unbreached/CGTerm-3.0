@@ -3,6 +3,8 @@
 #include <string.h>
 #include <ctype.h>
 #include <time.h>
+#include <limits.h>
+#include <errno.h>
 #include <sys/stat.h>
 #ifdef WINDOWS
 #include <direct.h>
@@ -28,10 +30,14 @@
 #include "ansi.h"
 #include "modem.h"
 #include "music.h"
+#include "radio.h"
 #include "clipboard.h"
 #include "login.h"
 #include "session.h"
 #include "sound.h"
+#include "orbit.h"
+#include "board_tabs.h"
+#include "signal_forms.h"
 
 
 struct menu termmenu[] = {
@@ -82,22 +88,18 @@ static int find_menu_key(struct menu *m, const char *key) {
 
 
 
-typedef enum selmode {
-  SEL_DIR,
-  SEL_FILE,
-  SEL_MULTIFILE
-} SelectMode;
 FileSelector *fsel;
 void (*select_done_call)(FileSelector *);
 Focus select_focus;
 SelectMode select_mode;
+static void select_disk_for_session(FileSelector *fs);
 
 
 void kbd_select_dir_from(void (*donecall)(FileSelector *), Focus focus, const char *title, const char *startpath) {
   select_done_call = donecall;
   select_focus = focus;
   select_mode = SEL_DIR;
-  fsel = fs_new(title, startpath);
+  fsel = fs_new(title, startpath, donecall == select_disk_for_session);
   if (fsel) {
     fs_draw(fsel);
     menu_show();
@@ -115,7 +117,7 @@ void kbd_select_file(void (*donecall)(FileSelector *), Focus focus) {
   select_done_call = donecall;
   select_focus = focus;
   select_mode = SEL_FILE;
-  fsel = fs_new("Select file", cfg_xferdir);
+  fsel = fs_new("Select file", cfg_xferdir, 1);
   if (fsel) {
     fs_draw(fsel);
     menu_show();
@@ -128,7 +130,7 @@ void kbd_select_files(void (*donecall)(FileSelector *), Focus focus) {
   select_done_call = donecall;
   select_focus = focus;
   select_mode = SEL_MULTIFILE;
-  fsel = fs_new("Tag files (space=tag enter=send)", cfg_xferdir);
+  fsel = fs_new("Tag files (space=tag enter=send)", cfg_xferdir, 1);
   if (fsel) {
     fs_draw(fsel);
     menu_show();
@@ -189,6 +191,10 @@ static int fs_confirm(const char *question) {
     }
     SDL_Delay(20);
   }
+}
+
+static int file_confirm(const char *question) {
+  return menu_painter ? signal_disk_prompt(question, NULL) : fs_confirm(question);
 }
 
 /* Redraw the selector after a message / prompt and keep the focus on it. */
@@ -254,33 +260,21 @@ static void fs_host_name_from_entry(DirEntry *de, char *out, size_t sz) {
  * hostname receives the name actually used. 1 ok, 0 failed. */
 static int fs_extract_entry(DiskImage *di, DirEntry *de, const char *dir, char *hostname, size_t hsz) {
   ImageFile *from;
-  FILE *to, *probe;
+  FILE *to = NULL;
   unsigned char buf[4096];
-  char path[600], alt[620];
-  int n, suffix;
-
-  fs_host_name_from_entry(de, hostname, hsz);
-  snprintf(path, sizeof(path), "%s%c%s", dir, FS_DIRSEP, hostname);
-  if ((probe = fopen(path, "rb")) != NULL) {
-    fclose(probe);
-    for (suffix = 1; suffix < 1000; suffix++) {
-      snprintf(alt, sizeof(alt), "%s.%d", path, suffix);
-      if ((probe = fopen(alt, "rb")) == NULL) {
-        snprintf(path, sizeof(path), "%.*s", (int)sizeof(path) - 1, alt);
-        snprintf(alt, sizeof(alt), "%s.%d", hostname, suffix);
-        snprintf(hostname, hsz, "%.*s", (int)hsz - 1, alt);
-        break;
-      }
-      fclose(probe);
-    }
-    if (suffix >= 1000) {
-      return 0;
-    }
+  char path[620], base[48];
+  int n;
+  fs_host_name_from_entry(de, base, sizeof base);
+  if (!xfer_validate_filename(base) || !(from = di_open_exact(di, de->rawname))) return 0;
+  for (int suffix = 0; suffix < 1000; suffix++) {
+    n = suffix ? snprintf(hostname, hsz, "%s.%d", base, suffix) : snprintf(hostname, hsz, "%s", base);
+    if (n < 0 || (size_t)n >= hsz) break;
+    n = snprintf(path, sizeof path, "%s%c%s", dir, FS_DIRSEP, hostname);
+    if (n < 0 || (size_t)n >= sizeof path) break;
+    to = xfer_create_output(path);
+    if (to || errno != EEXIST) break;
   }
-  if ((from = di_open_exact(di, de->rawname)) == NULL) {
-    return 0;
-  }
-  if ((to = fopen(path, "wb")) == NULL) {
+  if (!to) {
     di_close(from);
     return 0;
   }
@@ -292,8 +286,9 @@ static int fs_extract_entry(DiskImage *di, DirEntry *de, const char *dir, char *
       return 0;
     }
   }
+  int badchain = di->status == 66;
   di_close(from);
-  if (fclose(to) != 0) {
+  if (fclose(to) != 0 || badchain) {
     remove(path);
     return 0;
   }
@@ -518,32 +513,39 @@ static void fs_disk_info(void) {
   fs_petscii_name_to_display((const char *)fsel->dir->id, id, sizeof(id));
   fs_petscii_name_to_display((const char *)fsel->dir->dostype, dos, sizeof(dos));
 
-  /* menu_draw_message() clears the overlay, draws the boxed title and
-   * leaves the body font selected for the lines below it */
-  menu_draw_message("DISK INFO");
-  x = menu_width / 2 - 140;
-  y = menu_height / 2 + 24;
-  snprintf(line, sizeof(line), "Name: \"%s\"", name);
-  font_draw_string_color(x, y, line, 0xff, 0xff, 0xff);
-  snprintf(line, sizeof(line), "ID: %s   DOS: %s", id, dos);
-  font_draw_string_color(x, y + 14, line, 0x60, 0x80, 0xff);
-  snprintf(line, sizeof(line), "%d blocks free, %d files", fsel->dir->blocksfree, files);
-  font_draw_string_color(x, y + 28, line, 0x00, 0xff, 0x66);
-  font_draw_string_color(x, y + 48, "Y=rename disk, any key=close", 0x00, 0xee, 0xff);
-  menu_show();
-  gfx_vbl();
-  for (;;) {
-    int got = 0;
-    while (SDL_PollEvent(&ev)) {
-      if (ev.type == SDL_QUIT) exit(0);
-      if (ev.type == SDL_KEYDOWN) {
-        rename_it = (ev.key.keysym.sym == SDLK_y);
-        got = 1;
-        break;
+  if (menu_painter) {
+    char heading[120];
+    snprintf(heading, sizeof heading, "%s   /   ID %s   /   DOS %s", name, id, dos);
+    snprintf(line, sizeof line, cfg_language == 1 ? "%d lediga block, %d filer" :
+             cfg_language == 2 ? "%d Blöcke frei, %d Dateien" : "%d blocks free, %d files",
+             fsel->dir->blocksfree, files);
+    rename_it = signal_disk_prompt(heading, line);
+  } else {
+    menu_draw_message("DISK INFO");
+    x = menu_width / 2 - 140;
+    y = menu_height / 2 + 24;
+    snprintf(line, sizeof(line), "Name: \"%s\"", name);
+    font_draw_string_color(x, y, line, 0xff, 0xff, 0xff);
+    snprintf(line, sizeof(line), "ID: %s   DOS: %s", id, dos);
+    font_draw_string_color(x, y + 14, line, 0x60, 0x80, 0xff);
+    snprintf(line, sizeof(line), "%d blocks free, %d files", fsel->dir->blocksfree, files);
+    font_draw_string_color(x, y + 28, line, 0x00, 0xff, 0x66);
+    font_draw_string_color(x, y + 48, "Y=rename disk, any key=close", 0x00, 0xee, 0xff);
+    menu_show();
+    gfx_vbl();
+    for (;;) {
+      int got = 0;
+      while (SDL_PollEvent(&ev)) {
+        if (ev.type == SDL_QUIT) exit(0);
+        if (ev.type == SDL_KEYDOWN) {
+          rename_it = (ev.key.keysym.sym == SDLK_y);
+          got = 1;
+          break;
+        }
       }
+      if (got) break;
+      SDL_Delay(20);
     }
-    if (got) break;
-    SDL_Delay(20);
   }
   if (rename_it) {
     ui_inputcall(16, "New disk name:", name, &fs_disk_rename_done, FOCUS_SELECTDIR);
@@ -553,6 +555,16 @@ static void fs_disk_info(void) {
   }
 }
 
+
+/* Release the selected listing, even if the callback starts a new selector. */
+static void finish_selection(void) {
+  FileSelector *chosen = fsel;
+  fsel = NULL;
+  menu_hide();
+  kbd_focus = select_focus;
+  select_done_call(chosen);
+  fs_free(chosen);
+}
 
 void ui_selectdirkey(SDL_keysym *keysym) {
   if (fsel == NULL || fsel->numentries == 0) {
@@ -566,6 +578,12 @@ void ui_selectdirkey(SDL_keysym *keysym) {
   }
 
   switch (keysym->sym) {
+
+  case SDLK_END:
+    fsel->current = (fsel->numentries - 1) % fsel->filesperpage;
+    fsel->offset = fsel->numentries - 1 - fsel->current;
+    fs_draw(fsel);
+    break;
 
   case SDLK_HOME:
     fsel->current = 0;
@@ -675,10 +693,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       /* only the upload path: sending files from a folder or image must
        * not redirect later downloads into it */
       snprintf(cfg_xferdir, 256, "%s", fsel->path);
-      menu_hide();
-      kbd_focus = select_focus;
-      select_done_call(fsel);
-      fs_free(fsel);
+      finish_selection();
       break;
     }
 
@@ -691,10 +706,8 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     }
     /* FS_SELECT_ENTRY entry — select current directory or image */
     if (fs_is_nav(fsel->selectedfile, FS_SELECT_ENTRY)) {
-      menu_hide();
-      kbd_focus = select_focus;
-      select_done_call(fsel);
-      fs_free(fsel);
+      if (select_mode != SEL_DIR) break;
+      finish_selection();
     /* FS_HOME_ENTRY entry — navigate to home directory */
     } else if (fs_is_nav(fsel->selectedfile, FS_HOME_ENTRY)) {
       const char *homedir = NULL;
@@ -723,16 +736,10 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       fs_read_dir(fsel, fsel->path);
       fs_draw(fsel);
     } else if (select_mode == SEL_DIR) {
-      menu_hide();
-      kbd_focus = select_focus;
-      select_done_call(fsel);
-      fs_free(fsel);
+      finish_selection();
     } else {
       if (fsel->selectedfile->type == T_PRG || fsel->selectedfile->type == T_SEQ) {
-	menu_hide();
-	kbd_focus = select_focus;
-	select_done_call(fsel);
-	fs_free(fsel);
+	finish_selection();
       }
     }
     break;
@@ -765,6 +772,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     }
     break;
 
+  case SDLK_PAGEUP:
   case SDLK_LEFT:
     /* Page up */
     if (fsel->offset > 0) {
@@ -778,6 +786,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
     }
     break;
 
+  case SDLK_PAGEDOWN:
   case SDLK_RIGHT:
     /* Page down */
     if (fsel->offset + fsel->filesperpage < fsel->numentries) {
@@ -810,8 +819,10 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       int is_image = path_is_disk_image(fsel->path);
       if (is_image) {
         menu_draw_message_timed("Can't create folders inside disk images", 3000);
+        fs_redraw();
       } else {
         ui_inputcall(30, "New folder name:", "", &fs_create_dir_done, FOCUS_SELECTDIR);
+        ui_inputcall_on_cancel(&fs_redraw);
       }
     }
     break;
@@ -829,7 +840,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       {
         char q[96];
         snprintf(q, sizeof(q), "Delete \"%.40s\"? (Y/N)", fsel->selectedfile->name);
-        if (!fs_confirm(q)) {
+        if (!file_confirm(q)) {
           fs_redraw();
           break;
         }
@@ -894,6 +905,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       snprintf(fs_rename_oldname, sizeof(fs_rename_oldname), "%s", fsel->selectedfile->name);
       memcpy(fs_rename_oldraw, fsel->selectedfile->rawname, 16);
       ui_inputcall(30, "New name:", fsel->selectedfile->name, &fs_rename_done, FOCUS_SELECTDIR);
+      ui_inputcall_on_cancel(&fs_redraw);
     }
     break;
 
@@ -904,7 +916,7 @@ void ui_selectdirkey(SDL_keysym *keysym) {
       fs_redraw();
       break;
     }
-    if (fs_confirm("Validate disk? (Y/N)")) {
+    if (file_confirm("Validate disk? (Y/N)")) {
       DiskImage *di = di_load_image(fsel->path);
       int fixed = 0, removed = 0;
       char msg[96];
@@ -1067,9 +1079,43 @@ static void fs_rename_done(char *newname) {
 }
 
 
-/* Post SEQ file to BBS at 300bps */
+/* Shared local preview/post reader. A file in a CBM disk is an entry,
+ * not a host pathname. Never treat a navigation row as a real file. */
+static FILE *ui_open_seq(FileSelector *fs) {
+  DirEntry *de = fs->selectedfile;
+  if (fs_is_pseudo(de) || de->type == T_DIR) return NULL;
+  if (fs_in_image(fs)) {
+    DiskImage *di = di_load_image(fs->path);
+    ImageFile *entry;
+    FILE *stream;
+    unsigned char buf[254];
+    int n, ok = 1;
+    if (!di) return NULL;
+    entry = di_open_exact(di, de->rawname);
+    stream = entry ? tmpfile() : NULL;
+    if (stream) {
+      while ((n = di_read(entry, buf, sizeof buf)) > 0) {
+        if (fwrite(buf, 1, n, stream) != (size_t)n) { ok = 0; break; }
+      }
+      if (!ok || di->status == 66 || entry->position >= di->size ||
+          fseek(stream, 0, SEEK_SET) != 0) {
+        fclose(stream);
+        stream = NULL;
+      }
+    }
+    if (entry) di_close(entry);
+    di_free_image(di);
+    return stream;
+  }
+  {
+    char fullpath[512];
+    int len = snprintf(fullpath, sizeof fullpath, "%s%c%s", fs->path, FS_DIRSEP, de->name);
+    if (len < 0 || (size_t)len >= sizeof fullpath) return NULL;
+    return fopen(fullpath, "rb");
+  }
+}
+
 static void select_post_seq(FileSelector *fs) {
-  char fullpath[512];
   FILE *f;
   int c;
   int count = 0;
@@ -1078,33 +1124,29 @@ static void select_post_seq(FileSelector *fs) {
   const char *speed_name = "300";
   SDL_Event ev;
 
-  if (!fs->selectedfile || !fs->selectedfile->name) return;
-
-  snprintf(fullpath, sizeof(fullpath), "%s%c%s", fs->path,
-#ifdef WINDOWS
-    '\\',
-#else
-    '/',
-#endif
-    fs->selectedfile->name);
-
-  f = fopen(fullpath, "rb");
+  int cancelled = 0;
+  if (!net_connected()) return;
+  f = ui_open_seq(fs);
   if (!f) {
     menu_draw_message_timed("Could not open file", 3000);
     return;
   }
 
-  /* Get file size for progress bar */
-  fseek(f, 0, SEEK_END);
-  filesize = ftell(f);
-  fseek(f, 0, SEEK_SET);
+  if (fseek(f, 0, SEEK_END) || (filesize = ftell(f)) <= 0 ||
+      filesize > INT_MAX || fseek(f, 0, SEEK_SET)) {
+    fclose(f);
+    menu_draw_message_timed("Empty or unreadable SEQ file", 1800);
+    return;
+  }
 
   /* Speed selection via menu */
   {
-    int speed_sel = menu_select_post_speed();
+    int speed_sel = orbit_enabled ? signal_post_speed(fs->selectedfile->name) : menu_select_post_speed();
     const int delays[] = {33, 8, 4, 2, 1};
     const char *snames[] = {"300", "1200", "2400", "4800", "9600"};
     if (speed_sel < 0) {
+      menu_hide();
+      gfx_vbl();
       fclose(f);
       return;
     }
@@ -1123,51 +1165,45 @@ static void select_post_seq(FileSelector *fs) {
     gfx_vbl();
   }
 
-  while ((c = fgetc(f)) != EOF) {
+  while (count < filesize && net_connected()) {
+    while (SDL_PollEvent(&ev)) {
+      if (ev.type == SDL_QUIT) exit(0);
+      if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) cancelled = 1;
+    }
+    if (cancelled || (c = fgetc(f)) == EOF) break;
     net_send((unsigned char)c);
+    if (!net_connected()) break;
     menu_xfer_feed_byte((unsigned char)c);
     count++;
-
-    /* Update progress every 20 bytes with fun messages */
     if (count % 20 == 0) {
-      static const char *seq_msgs[] = {
-        "Drawing your PETSCii masterpiece...",
-        "Transmitting elite artwork...",
-        "Painting pixels at %s bps...",
-        "Beaming PETSCii to the BBS...",
-        "Making the sysop jealous...",
-        "Uploading scene art...",
-        "Converting pixels to glory...",
-        "Sending digital graffiti..."
-      };
-      char msg[64];
-      int mi = (count / 200) % 8;
-      snprintf(msg, sizeof(msg), seq_msgs[mi], speed_name);
-      menu_update_xfer_progress(msg, count, (int)filesize);
+      menu_update_xfer_progress("Posting SEQ    Esc cancels", count, (int)filesize);
       menu_show();
       gfx_vbl();
     }
-
     timer_delay(delay_ms);
-
-    /* Check for ESC to abort */
-    if (SDL_PollEvent(&ev)) {
-      if (ev.type == SDL_KEYDOWN && ev.key.keysym.sym == SDLK_ESCAPE) {
-        break;
-      }
-    }
   }
-
   fclose(f);
   menu_xfer_set_seq_preview(0);
-
   {
-    char msg[64];
-    snprintf(msg, sizeof(msg), "Posted %d bytes", count);
-    menu_draw_message_timed(msg, 3000);
+    char msg[95];
+    const char *result = cancelled ? "Cancelled" : !net_connected() ? "Disconnected"
+                         : count == filesize ? "Posted" : "Read error";
+    snprintf(msg, sizeof msg, "%s - %d of %ld bytes", result, count, filesize);
+    menu_draw_message_timed(msg, 1800);
   }
 }
 
+/* Test the name itself, including unreadable files and dangling links.
+ * Opening a path just to test for existence can block on a named pipe. */
+static int confirm_replace(const char *path, const char *question) {
+  struct stat st;
+#ifdef WINDOWS
+  int found = stat(path, &st) == 0;
+#else
+  int found = lstat(path, &st) == 0;
+#endif
+  return found ? file_confirm(question) : errno == ENOENT;
+}
 
 /* Save screen — pick directory then filename */
 static char save_screen_dir[256];
@@ -1181,11 +1217,17 @@ static void save_screen_filename(char *filename) {
     '/',
 #endif
     filename);
+  if (!*filename || strpbrk(filename, "/\\:") ||
+      !confirm_replace(fullpath, "Replace the existing SEQ file? (Y/N)")) return;
   gfx_savescreen(fullpath);
   menu_draw_message_timed(gfx_savescreen_failed ? "Could not save the screen there!" : "Screen saved!", 3000);
 }
 
 static void save_screen_dir_done(FileSelector *fs) {
+  if (fs_in_image(fs)) {
+    menu_draw_message_timed("Save to a folder, then use X to insert into a disk.", 2400);
+    return;
+  }
   snprintf(save_screen_dir, sizeof(save_screen_dir), "%s", fs->path);
   ui_inputcall(30, "Filename:", "screen.seq", &save_screen_filename, FOCUS_TERM);
 }
@@ -1223,6 +1265,20 @@ static void select_set_screen_path(FileSelector *fs) {
 }
 
 
+void signal_folder(int which) {
+  void (*callbacks[])(FileSelector *)={select_set_upload_path,select_set_download_path,
+                                      select_set_seq_path,select_set_screen_path};
+  const char *paths[]={cfg_xferdir,cfg_dldir,cfg_seqdir,cfg_screendir};
+  const char *names[]={"Upload folder","Download folder","SEQ folder","Screenshot folder"};
+  if ((unsigned)which<4) kbd_select_dir_from(callbacks[which],FOCUS_TERM,names[which],paths[which]);
+}
+static void select_disk_for_session(FileSelector *fs) {
+  snprintf(cfg_dldir, 256, "%s", fs->path);
+}
+void ui_browse_disks(void) {
+  kbd_select_dir_from(select_disk_for_session, FOCUS_TERM, "Browse / set download target", cfg_dldir);
+}
+
 /* New disk image creation */
 static char new_d64_path[512];
 static int new_d64_size = 174848;  /* default D64 */
@@ -1235,7 +1291,7 @@ void ui_create_d64_label(char *label) {
   char msg[560];
 
   /* writing the new image replaces a file of the same name: ask first */
-  if (cfg_file_exists(new_d64_path) && !fs_confirm("That disk image exists. Overwrite it? (Y/N)")) {
+  if (!confirm_replace(new_d64_path, "That disk image exists. Overwrite it? (Y/N)")) {
     menu_draw_message("Not created: the existing image was kept");
     menu_show();
     gfx_vbl();
@@ -1251,7 +1307,13 @@ void ui_create_d64_label(char *label) {
   }
 
   di_rawname_from_name(rawname, label);
-  di_format(di, rawname, rawid);
+  if (di_format(di, rawname, rawid) != 0) {
+    di->modified = 0;
+    di_free_image(di);
+    menu_draw_message("Could not format the image.");
+    menu_show();
+    return;
+  }
   if (di_free_image(di) != 0) {
     menu_draw_message("Could not write the disk image!");
     menu_show();
@@ -1259,7 +1321,7 @@ void ui_create_d64_label(char *label) {
     return;
   }
 
-  /* Set download directory to the new .d64 */
+  /* Mount the new image for this session. */
   snprintf(cfg_dldir, 256, "%.255s", new_d64_path);
 
   snprintf(msg, sizeof(msg), "Created: %s", new_d64_path);
@@ -1268,67 +1330,57 @@ void ui_create_d64_label(char *label) {
   gfx_vbl();
 }
 
-static char new_d64_dir[256];
-
 static char new_d64_filename[64];
 
 void select_d64_dir_done(FileSelector *fs) {
-  /* Final step: got the directory, now create the image */
-  snprintf(new_d64_dir, sizeof(new_d64_dir), "%s", fs->path);
-  /* Build full path */
-  snprintf(new_d64_path, sizeof(new_d64_path), "%s%c%s",
-    new_d64_dir,
-#ifdef WINDOWS
-    '\\',
-#else
-    '/',
-#endif
-    new_d64_filename);
-  ui_inputcall(16, "Disk label:", "c64warez", &ui_create_d64_label, FOCUS_REQUESTER);
+  int n = snprintf(new_d64_path, sizeof new_d64_path, "%s%c%s", fs->path, FS_DIRSEP, new_d64_filename);
+  if (fs_in_image(fs) || n < 0 || n >= 256) {
+    menu_draw_message_timed("Choose a shorter path outside the disk image.", 2000);
+    return;
+  }
+  ui_inputcall(16, "Disk label:", "CGTERM", &ui_create_d64_label, FOCUS_REQUESTER);
 }
 
 void ui_create_d64_name_done(char *filename) {
-  /* Step 2 done: got filename, now pick directory */
-  snprintf(new_d64_filename, sizeof(new_d64_filename), "%s", filename);
-  /* Add extension if missing */
-  if (strchr(new_d64_filename, '.') == NULL) {
-    size_t len = strlen(new_d64_filename);
-    snprintf(new_d64_filename + len, sizeof(new_d64_filename) - len, "%s", new_d64_ext);
+  char folder[256];
+  size_t len = strlen(filename);
+  if (path_is_disk_image(filename)) len -= 4;
+  if (!len || len + 4 >= sizeof new_d64_filename || strpbrk(filename, "/\\:") ||
+      !strcmp(filename, ".") || !strcmp(filename, "..")) {
+    menu_draw_message("Choose a short filename without a path.");
+    menu_show();
+    return;
   }
-  kbd_select_dir_from(&select_d64_dir_done, FOCUS_TERM, "Save where?", cfg_dldir);
+  snprintf(new_d64_filename, sizeof new_d64_filename, "%.*s%s", (int)len, filename, new_d64_ext);
+  snprintf(folder, sizeof folder, "%s", cfg_dldir);
+  if (path_is_disk_image(folder)) cfg_change_dir(folder, "..");
+  kbd_select_dir_from(&select_d64_dir_done, FOCUS_TERM, "Save where?", folder);
 }
 
-void ui_select_disk_format(void) {
-  /* Step 1: pick format, then filename, then directory */
-  int selection = menu_select_disk_format();
+void ui_new_disk(int selection) {
   const int sizes[] = {174848, 349696, 819200};
   const char *exts[] = {".d64", ".d71", ".d81"};
-  char defname[32];
-
-  if (selection < 0) {
+  if (selection < 0 || selection > 2) {
     menu_hide();
     kbd_focus = FOCUS_TERM;
     return;
   }
-
   new_d64_size = sizes[selection];
   new_d64_ext = exts[selection];
-
-  snprintf(defname, sizeof(defname), "c64warez%s", new_d64_ext);
-  ui_inputcall(20, "Image filename:", defname, &ui_create_d64_name_done, FOCUS_REQUESTER);
+  ui_inputcall(30, "Image filename (auto extension):", "newdisk", &ui_create_d64_name_done, FOCUS_REQUESTER);
 }
 
+void ui_select_disk_format(void) {
+  ui_new_disk(menu_select_disk_format());
+}
 
 void select_load_seq(FileSelector *fs) {
-  char fullpath[512];
-  snprintf(fullpath, sizeof(fullpath), "%s%c%s", fs->path,
-#ifdef WINDOWS
-    '\\',
-#else
-    '/',
-#endif
-    fs->selectedfile->name);
-  kbd_loadseq(fullpath);
+  FILE *stream = ui_open_seq(fs);
+  if (!stream) {
+    menu_draw_message_timed("Could not read the selected SEQ file.", 2000);
+    return;
+  }
+  kbd_loadseq_stream(stream);
 }
 
 void select_send_file(FileSelector *fs) {
@@ -1395,6 +1447,121 @@ void ui_autostart_zmodem(void) {
 }
 
 
+int ui_apply_option(int key, int delta) {
+  char val[16];
+  int sent_macro = 0;
+  switch (key) {
+  case 's':
+    cfg_sound ^= 1;
+    cfg_save_setting("sound", cfg_sound ? "yes" : "no");
+    if (!cfg_sound) {
+      radio_stop();
+      music_set_volume(0);
+    } else if (!music_init_terminal(cfg_musicvolume))
+      menu_draw_message_timed("Audio device unavailable", 2000);
+    break;
+  case '+':
+  case '-':
+    cfg_musicvolume += (key == '+') ? 16 : -16;
+    if (cfg_musicvolume < 0) cfg_musicvolume = 0;
+    if (cfg_musicvolume > 128) cfg_musicvolume = 128;
+    snprintf(val, sizeof(val), "%d", cfg_musicvolume);
+    cfg_save_setting("musicvolume", val);
+    music_set_volume(cfg_sound ? cfg_musicvolume : 0);
+    break;
+  case 'd': {
+    static const int steps[] = {0, 5, 10, 20, 50, 100};
+    int i, next = 0;
+    for (i = 0; i < 6; i++) if (cfg_senddelay == steps[i]) { next = (i + 6 + delta) % 6; break; }
+    cfg_senddelay = steps[next];
+    snprintf(val, sizeof(val), "%d", cfg_senddelay);
+    cfg_save_setting("senddelay", val);
+    break;
+  }
+  case 'r':
+    /* Receive speed, cycled as baud presets (issue #3). */
+    cfg_recvdelay = cfg_recvspeed_next(cfg_recvdelay);
+    snprintf(val, sizeof(val), "%d", cfg_recvdelay);
+    cfg_save_setting("receivedelay", val);
+    break;
+  case 'z': {
+    int z = cfg_zoom + delta;
+    if (z < 1) z = 4;
+    if (z > 4) z = 1;
+    if (!cfg_signal_profile && cfg_columns == 80 && (z == 1 || z == 3)) z += delta;
+    if (z < 1) z = 4;   /* 80 columns needs an even zoom */
+    if (z > 4) z = 2;
+    gfx_set_zoom(z);
+    snprintf(val, sizeof(val), "%d", cfg_zoom);
+    cfg_save_setting("zoom", val);
+    break;
+  }
+  case 'l':
+    cfg_statusline ^= 1;
+    cfg_save_setting("statusline", cfg_statusline ? "yes" : "no");
+    gfx_status_enable(cfg_statusline);
+    gfx_set_zoom(cfg_zoom);   /* re-create the window with/without the row */
+    break;
+  case 'a':
+    cfg_autozmodem ^= 1;
+    cfg_save_setting("autozmodem", cfg_autozmodem ? "yes" : "no");
+    break;
+  case 't':
+    cfg_transferlog ^= 1;
+    cfg_save_setting("transferlog", cfg_transferlog ? "yes" : "no");
+    break;
+  case 'c':
+    if (session_capture_active()) {
+      session_capture_close();
+    } else if (!session_capture_open(cfg_logfile)) {
+      /* e.g. the download path is a disk image: no file can be made there */
+      menu_draw_message_timed("Could not open a capture file (check the download path)", 3000);
+    }
+    break;
+  case 'e':
+    cfg_localecho ^= 1;
+    cfg_save_setting("localecho", cfg_localecho ? "yes" : "no");
+    break;
+  case '8': {
+    /* 40/80 columns in the current terminal mode (PETSCII 80 col uses the
+     * 4-pixel-wide C64 font; ANSI is always 80) */
+    int want = (cfg_columns == 40) ? 80 : 40;
+    if (cfg_termmode == 1 && want == 40) {
+      menu_draw_message_timed("ANSI mode is always 80 columns", 2000);
+      break;
+    }
+    gfx_set_columns(want);
+    snprintf(val, sizeof(val), "%d", cfg_columns);
+    cfg_save_setting("columns", val);
+    net_send_naws();
+    break;
+  }
+  case 'w':
+    /* Window scaling: crisp integer zoom vs stretch-to-fill (issue #1). */
+    cfg_smoothscale ^= 1;
+    cfg_save_setting("smoothscale", cfg_smoothscale ? "yes" : "no");
+    if (!cfg_smoothscale) {
+      gfx_set_zoom(cfg_zoom);   /* snap the window back to the exact zoom size */
+    }
+    /* the scaling filter itself is chosen when the window system starts */
+    menu_draw_message_timed("The filter changes at the next start", 2500);
+    break;
+  case 'm': {
+    /* Macro manager: edit the 10 text macros, or pick one to send. */
+    int slot = menu_macros();
+    if (slot >= 0) {
+      macro_send_slot(slot);
+      sent_macro = 1;
+      break;    /* leave the options loop so the macro transmits */
+    }
+    break;
+  }
+  default:
+    break;
+  }
+  return sent_macro;
+}
+
 /* Options panel: apply one change per key and persist it. Returns 1 if the
  * user sent a macro from here (the caller should drop back to the terminal so
  * it actually transmits), 0 otherwise. */
@@ -1403,7 +1570,6 @@ static int ui_options(void) {
   int sent_macro = 0;
   for (;;) {
     char cap[128];
-    char val[16];
     if (session_capture_active()) {
       snprintf(cap, sizeof(cap), "on (%s)", session_capture_path());
     } else {
@@ -1411,113 +1577,7 @@ static int ui_options(void) {
     }
     key = menu_options(cap);
     if (!key) break;
-    switch (key) {
-    case 's':
-      cfg_sound ^= 1;
-      cfg_save_setting("sound", cfg_sound ? "yes" : "no");
-      music_set_volume(cfg_sound ? cfg_musicvolume : 0);
-      if (cfg_sound && sound_bell < 0) {
-        /* started with sound off: the audio device was never opened */
-        menu_draw_message_timed("Sound is on from the next start", 2500);
-      }
-      break;
-    case '+':
-    case '-':
-      cfg_musicvolume += (key == '+') ? 16 : -16;
-      if (cfg_musicvolume < 0) cfg_musicvolume = 0;
-      if (cfg_musicvolume > 128) cfg_musicvolume = 128;
-      snprintf(val, sizeof(val), "%d", cfg_musicvolume);
-      cfg_save_setting("musicvolume", val);
-      music_set_volume(cfg_sound ? cfg_musicvolume : 0);
-      break;
-    case 'd': {
-      static const int steps[] = {0, 5, 10, 20, 50, 100};
-      int i, next = 0;
-      for (i = 0; i < 6; i++) if (cfg_senddelay == steps[i]) { next = (i + 1) % 6; break; }
-      cfg_senddelay = steps[next];
-      snprintf(val, sizeof(val), "%d", cfg_senddelay);
-      cfg_save_setting("senddelay", val);
-      break;
-    }
-    case 'r':
-      /* Receive speed, cycled as baud presets (issue #3). */
-      cfg_recvdelay = cfg_recvspeed_next(cfg_recvdelay);
-      snprintf(val, sizeof(val), "%d", cfg_recvdelay);
-      cfg_save_setting("receivedelay", val);
-      break;
-    case 'z': {
-      int z = cfg_zoom + 1;
-      if (z > 4) z = 1;
-      if (cfg_columns == 80 && (z == 1 || z == 3)) z++;   /* 80 columns needs an even zoom */
-      if (z > 4) z = 2;
-      gfx_set_zoom(z);
-      snprintf(val, sizeof(val), "%d", cfg_zoom);
-      cfg_save_setting("zoom", val);
-      break;
-    }
-    case 'l':
-      cfg_statusline ^= 1;
-      cfg_save_setting("statusline", cfg_statusline ? "yes" : "no");
-      gfx_status_enable(cfg_statusline);
-      gfx_set_zoom(cfg_zoom);   /* re-create the window with/without the row */
-      break;
-    case 'a':
-      cfg_autozmodem ^= 1;
-      cfg_save_setting("autozmodem", cfg_autozmodem ? "yes" : "no");
-      break;
-    case 't':
-      cfg_transferlog ^= 1;
-      cfg_save_setting("transferlog", cfg_transferlog ? "yes" : "no");
-      break;
-    case 'c':
-      if (session_capture_active()) {
-        session_capture_close();
-      } else if (!session_capture_open(cfg_logfile)) {
-        /* e.g. the download path is a disk image: no file can be made there */
-        menu_draw_message_timed("Could not open a capture file (check the download path)", 3000);
-      }
-      break;
-    case 'e':
-      cfg_localecho ^= 1;
-      cfg_save_setting("localecho", cfg_localecho ? "yes" : "no");
-      break;
-    case '8': {
-      /* 40/80 columns in the current terminal mode (PETSCII 80 col uses the
-       * 4-pixel-wide C64 font; ANSI is always 80) */
-      int want = (cfg_columns == 40) ? 80 : 40;
-      if (cfg_termmode == 1 && want == 40) {
-        menu_draw_message_timed("ANSI mode is always 80 columns", 2000);
-        break;
-      }
-      gfx_set_columns(want);
-      snprintf(val, sizeof(val), "%d", cfg_columns);
-      cfg_save_setting("columns", val);
-      net_send_naws();
-      break;
-    }
-    case 'w':
-      /* Window scaling: crisp integer zoom vs stretch-to-fill (issue #1). */
-      cfg_smoothscale ^= 1;
-      cfg_save_setting("smoothscale", cfg_smoothscale ? "yes" : "no");
-      if (!cfg_smoothscale) {
-        gfx_set_zoom(cfg_zoom);   /* snap the window back to the exact zoom size */
-      }
-      /* the scaling filter itself is chosen when the window system starts */
-      menu_draw_message_timed("The filter changes at the next start", 2500);
-      break;
-    case 'm': {
-      /* Macro manager: edit the 10 text macros, or pick one to send. */
-      int slot = menu_macros();
-      if (slot >= 0) {
-        macro_send_slot(slot);
-        sent_macro = 1;
-        break;    /* leave the options loop so the macro transmits */
-      }
-      break;
-    }
-    default:
-      break;
-    }
+    sent_macro = ui_apply_option(key, 1);
     if (sent_macro) break;
   }
   return sent_macro;
@@ -1570,8 +1630,8 @@ static void ui_history(void) {
       if (cfg_bookmark_host[b] && strcmp(cfg_bookmark_host[b], entries[sel].host) == 0 &&
           cfg_bookmark_port[b] == entries[sel].port) {
         snprintf(cfg_connect_name, 128, "%s", cfg_bookmark_alias[b] ? cfg_bookmark_alias[b] : "");
-        if (cfg_bookmark_termmode[b] == 1 && cfg_termmode == 0) enter_ansi_mode();
-        else if (cfg_bookmark_termmode[b] != 1 && cfg_termmode == 1) enter_petscii_mode();
+        if (profile_ansi(cfg_bookmark_termmode[b]) && cfg_termmode == 0) enter_ansi_mode();
+        else if (!profile_ansi(cfg_bookmark_termmode[b]) && cfg_termmode == 1) enter_petscii_mode();
         break;
       }
     }
@@ -1652,7 +1712,9 @@ void ui_metakey(SDL_keysym *keysym) {
     break;
 
   case SDLK_d:
-    if (net_connected()) {
+    if (orbit_enabled && net_connected()) {
+      orbit_disconnect();
+    } else if (net_connected()) {
       /* one stray key must not drop a live session (Q already asks) */
       if (fs_confirm("Disconnect from the board? (Y/N)")) {
         net_hangup();
@@ -1771,7 +1833,7 @@ void ui_metakey(SDL_keysym *keysym) {
     break;
 
   case SDLK_p:
-    /* Post SEQ file to BBS at 300bps */
+    /* Ask for a speed before sending any bytes. */
     if (net_connected()) {
       kbd_select_file(&select_post_seq, FOCUS_TERM);
     } else {
@@ -1836,7 +1898,8 @@ void ui_metakey(SDL_keysym *keysym) {
 
   case SDLK_q:
     /* one stray key in the menu must not drop a live session */
-    if (net_connected() && !fs_confirm("Connected. Quit anyway? (Y/N)")) {
+    if ((net_connected() || tabs_count() > 1) &&
+        !fs_confirm(tabs_count() > 1 ? "Close all tabs and quit? (Y/N)" : "Connected. Quit anyway? (Y/N)")) {
       menu_hide();
       kbd_focus = FOCUS_TERM;
       break;
@@ -2013,6 +2076,7 @@ void ui_xferkey(SDL_keysym *keysym) {
 
 
 void ui_menu(void) {
+  if (orbit_enabled) { orbit_escape(); return; }
   menu_print_menu(termmenu);
   menu_show();
   kbd_focus = FOCUS_MENU;

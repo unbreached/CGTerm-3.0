@@ -18,6 +18,7 @@ typedef struct dir {
   int numentries;
   char *title;
   DirEntry *firstentry;
+  unsigned char tracks, sectors[80], allocated[80][40];
   int blocksfree;  /* -1 if not a disk image */
   /* disk image only (empty strings for a folder): the 2-character disk ID
    * and DOS type from the header, as shown on the C64 directory header line
@@ -38,6 +39,8 @@ extern char *dir_type[];
 int path_is_disk_image(const char *path);
 
 
+int path_is_media_image(const char *path);
 Dir *dir_read(const char *path);
+Dir *dir_read_browser(const char *path);
 void dir_free(Dir *dir);
 DirEntry *dir_find(Dir *dir, int entrynum);

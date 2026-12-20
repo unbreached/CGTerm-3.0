@@ -11,6 +11,20 @@
 #include <dirent.h>
 
 
+MenuPainter menu_painter;
+static enum MenuPage page;
+static char page_title[512], page_text[256];
+static int page_a, page_b;
+
+void menu_page(enum MenuPage next, const char *title, const char *text, int a, int b) {
+  page = next;
+  if (title) snprintf(page_title, sizeof page_title, "%s", title);
+  snprintf(page_text, sizeof page_text, "%s", text ? text : "");
+  page_a = a;
+  page_b = b;
+  menu_dirty = SDL_TRUE;
+}
+
 SDL_bool menu_visible;
 SDL_bool menu_dirty;
 SDL_Surface *menu_surface;      /* fixed design size; all menu drawing goes here */
@@ -183,6 +197,7 @@ void menu_draw_box(int x1, int y1, int x2, int y2, Uint32 color) {
 
 
 void menu_cls(void) {
+  page = PAGE_LEGACY;
   SDL_FillRect(menu_surface, NULL, transparent);
   if (menu_visible) {
     menu_dirty = SDL_TRUE;
@@ -332,6 +347,10 @@ void menu_update_composite(void) {
   SDL_Surface *src = menu_surface, *dst = menu_composite;
 
   if (!src || !dst) return;
+  if (menu_painter && page != PAGE_LEGACY) {
+    menu_painter(page, page_title, page_text, page_a, page_b);
+    return;
+  }
   dw = src->w; dh = src->h; sw = dst->w; sh = dst->h;
   if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0) return;
 
@@ -405,6 +424,7 @@ void menu_show(void) {
 
 
 void menu_hide(void) {
+  page = PAGE_LEGACY;
   menu_dirty = SDL_TRUE;
   menu_visible = SDL_FALSE;
 }
@@ -513,6 +533,7 @@ static void menu_draw_section_centered(int left, int right, int y, const char *t
 }
 
 void menu_print_menu(struct menu *menu) {
+  page = PAGE_LEGACY;
   int cx = menu_width / 2;
   int lx = 15;          /* left column x */
   int rx = cx + 10;     /* right column x */
@@ -640,6 +661,10 @@ void menu_print_menu(struct menu *menu) {
 
 
 void menu_update_input(const char *text, int cursorpos) {
+  if (menu_painter) {
+    menu_page(PAGE_INPUT, NULL, text, cursorpos, 0);
+    return;
+  }
   SDL_Rect r;
   int cy = menu_height / 2;
 
@@ -658,6 +683,10 @@ void menu_update_input(const char *text, int cursorpos) {
 
 
 void menu_draw_input(const char *title) {
+  if (menu_painter) {
+    menu_page(PAGE_INPUT, title, NULL, 0, 0);
+    return;
+  }
   int cy = menu_height / 2;
   Uint32 solidbg = SDL_MapRGBA(menu_surface->format, 0x0a, 0x0a, 0x1e, SDL_ALPHA_OPAQUE);
   SDL_FillRect(menu_surface, NULL, solidbg);
@@ -668,6 +697,10 @@ void menu_draw_input(const char *title) {
 
 
 void menu_update_xfer(int direction, int protocol) {
+  if (menu_painter) {
+    menu_page(PAGE_TRANSFER, NULL, NULL, direction, protocol);
+    return;
+  }
   SDL_Rect r;
 
   r.x = 68;
@@ -864,12 +897,14 @@ void menu_xfer_feed_byte(unsigned char b) {
   }
 }
 
+TransferView menu_transfer;
 static char xfer_last_message[64] = "";
 
 /* The last status text a transfer protocol reported. */
 const char *menu_xfer_last_message(void) { return xfer_last_message; }
 
 void menu_update_xfer_progress(const char *message, int bytes, int total) {
+  page = PAGE_LEGACY;
   SDL_Rect r;
   char line[80];
   int size;
@@ -900,6 +935,17 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
     }
   }
 
+  if (menu_painter) {
+    if (message && message[0])
+      snprintf(xfer_last_message, sizeof xfer_last_message, "%s", message);
+    menu_transfer.bytes_per_sec = speed_bps;
+    menu_transfer.count = xfer_hexcount;
+    int start = xfer_hexpos + XFER_HEXDUMP_SIZE - xfer_hexcount;
+    for (int i = 0; i < xfer_hexcount; ++i)
+      menu_transfer.data[i] = xfer_hexbuf[(start + i) % XFER_HEXDUMP_SIZE];
+    menu_page(PAGE_PROGRESS, xfer_disp_filename, xfer_disp_protocol, bytes, total);
+    return;
+  }
   /* Clear dynamic area — only clear above preview in SEQ mode */
   r.x = 8; r.y = 70; r.w = menu_width - 16;
   r.h = xfer_seq_preview_mode ? 66 : (menu_height - 110);
@@ -912,9 +958,9 @@ void menu_update_xfer_progress(const char *message, int bytes, int total) {
   font_draw_string_color(lx + 60, 74, xfer_disp_filename, 0xff, 0xff, 0xff);
 
   /* Block count — cyan label, neon green value */
-  blocks = (bytes + 253) / 254;
+  blocks = (int)((bytes + 253LL) / 254);
   if (total > 0) {
-    int total_blocks = (total + 253) / 254;
+    int total_blocks = (int)((total + 253LL) / 254);
     snprintf(line, sizeof(line), "%d / %d", blocks, total_blocks);
   } else {
     snprintf(line, sizeof(line), "%d", blocks);
@@ -1159,6 +1205,13 @@ void menu_draw_xfer_progress(const char *filename, int direction, int protocol) 
   xfer_last_message[0] = 0;
 
   menu_cls();
+  if (menu_painter) {
+    menu_transfer.sending = direction == 1;
+    menu_transfer.seq = xfer_seq_preview_mode;
+    SDL_FillRect(menu_surface, NULL, SDL_MapRGBA(menu_surface->format, 0, 0, 0, 255));
+    menu_update_xfer_progress("", 0, 0);
+    return;
+  }
   menu_draw_borderbox(7, 47, menu_width - 8, menu_height - 38);
 
   /* [protocol]: uploading/downloading — colored */
@@ -1959,6 +2012,8 @@ static int font_selector(const char *title,
 }
 
 
+static void apply_intro_font(int sel);
+static void apply_body_font(int sel);
 int menu_select_splash_font(void) {
   /* the selector gets only the slots that still hold a font */
   const char *files[NUM_SPLASH_FONTS], *names[NUM_SPLASH_FONTS];
@@ -1973,6 +2028,10 @@ int menu_select_splash_font(void) {
   }
   sel = font_selector("Select header font:", files, names, n, cur, 24, 32, 16, 16);
   if (sel >= 0) sel = slot[sel];
+  apply_intro_font(sel);
+  return sel;
+}
+static void apply_intro_font(int sel) {
   if (sel >= 0) {
     Font *newf;
     char fname[1024];
@@ -1993,7 +2052,6 @@ int menu_select_splash_font(void) {
       cfg_splashfont = sel;
     }
   }
-  return sel;
 }
 
 
@@ -2001,6 +2059,10 @@ int menu_select_menu_font(void) {
   int sel = font_selector("Select menu font:",
     menu_font_files, menu_font_names, NUM_MENU_FONTS,
     cfg_menufont, 10, 12, 16, 16);
+  apply_body_font(sel);
+  return sel;
+}
+static void apply_body_font(int sel) {
   if (sel >= 0) {
     Font *newf;
     char fname[1024];
@@ -2020,11 +2082,26 @@ int menu_select_menu_font(void) {
       cfg_menufont = sel;
     }
   }
-  return sel;
 }
 
+const char *menu_body_name(void) {
+  return menu_font_names[cfg_menufont>=0 && cfg_menufont<NUM_MENU_FONTS ? cfg_menufont : 0];
+}
+void menu_step_font(int intro,int delta) {
+  if (!intro) {
+    apply_body_font((cfg_menufont+NUM_MENU_FONTS+delta)%NUM_MENU_FONTS);
+    return;
+  }
+  int i=cfg_splashfont;
+  do { i=(i+NUM_SPLASH_FONTS+delta)%NUM_SPLASH_FONTS; } while (!splash_font_files[i]);
+  apply_intro_font(i);
+}
 
 void menu_draw_message(const char *message) {
+  if (menu_painter) {
+    menu_page(PAGE_MESSAGE, message, NULL, 0, 0);
+    return;
+  }
   int cx = menu_width / 2;
   int cy = menu_height / 2;
   Uint32 solidbg = SDL_MapRGBA(menu_surface->format, 0x0a, 0x0a, 0x1e, SDL_ALPHA_OPAQUE);
@@ -2034,6 +2111,24 @@ void menu_draw_message(const char *message) {
   font_draw_string(cx - (int)strlen(message) * 5, cy - 6, message);
 }
 
+
+/* Only an explicit Y permits the operation. */
+int menu_confirm(const char *message) {
+  SDL_Event ev;
+  int yes = 0;
+  menu_draw_message(message);
+  menu_show();
+  gfx_vbl();
+  while (SDL_WaitEvent(&ev)) {
+    if (ev.type == SDL_QUIT) exit(0);
+    if (ev.type != SDL_KEYDOWN) continue;
+    if (ev.key.keysym.sym == SDLK_y) { yes = 1; break; }
+    if (ev.key.keysym.sym == SDLK_n || ev.key.keysym.sym == SDLK_ESCAPE ||
+        ev.key.keysym.sym == SDLK_RETURN || ev.key.keysym.sym == SDLK_KP_ENTER) break;
+  }
+  menu_hide();
+  return yes;
+}
 
 /* Show a message that auto-dismisses after timeout_ms, or on keypress */
 /* Keyboard layout selector and test mode */
@@ -2697,7 +2792,8 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
   const char *note;
   SDL_Event ev;
   int editing = 0;
-  char editbuf[1024];
+  char editbuf[2048] = {0};
+  int state = cfg_login_state(host, port);
   int editlen = 0;
   int editpos = 0;   /* insertion point within editbuf (issue #5) */
   int done = 0;
@@ -2733,6 +2829,13 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
       SDL_MapRGBA(menu_surface->format, 0x20, 0x40, 0x60, SDL_ALPHA_OPAQUE));
     ty += 8;
 
+    const char *status = state == LOGIN_LEGACY ? "Legacy login disabled. M to protect, F to forget." :
+        state == LOGIN_HELD ? "Old login disabled. M to enable, F to forget." :
+        state == LOGIN_SAVED ? "Saved login  /  OS keyring" :
+        state == LOGIN_ERROR ? "Cannot read notes. Check file or permissions." : "No saved login";
+    if (editing == 2) status = "Login script  e.g. w:Name;s:USER;cr;w:Pass;s:PASS;cr";
+    font_draw_string_color(lx, ty, status, 0xff, 0xc0, 0x80);
+    ty += 18;
     if (editing) {
       /* Show edit buffer with cursor */
       font_set_font(menu_font[0]);
@@ -2744,6 +2847,7 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
        * to locate the cursor so the "_" lands under the right character. */
       {
         int ei = 0;
+        int mask = editing == 2 || strstr(editbuf, "login=") || strstr(editbuf, "login:");
         int cursor_x = lx, cursor_y = ty;
         int found = 0;
         y = ty;
@@ -2752,7 +2856,8 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
           int li = 0;
           while (ei < editlen && editbuf[ei] != '\n' && li < 60) {
             if (ei == editpos) { cursor_x = lx + li * 10; cursor_y = y; found = 1; }
-            line[li++] = editbuf[ei++];
+            line[li++] = mask ? '*' : editbuf[ei];
+            ei++;
           }
           line[li] = 0;
           if (!found && ei == editpos) { cursor_x = lx + li * 10; cursor_y = y; found = 1; }
@@ -2788,10 +2893,9 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
     /* Hints at bottom */
     font_set_font(menu_font[0]);
     if (!editing) {
-      font_draw_string_color(lx, menu_height - 26, "E ", 0x00, 0xee, 0xff);
-      font_draw_string_color(lx + 20, menu_height - 26, "edit  ", 0x00, 0xff, 0x66);
-      font_draw_string_color(lx + 80, menu_height - 26, "Esc ", 0x00, 0xee, 0xff);
-      font_draw_string_color(lx + 120, menu_height - 26, "back", 0x00, 0xff, 0x66);
+      font_draw_string_color(lx, menu_height - 26, state == LOGIN_SAVED ?
+          "E Notes    L Replace login    F Forget    Esc Back" :
+          "E Notes    L Save login    Esc Back", 0x00, 0xee, 0xff);
     }
 
     menu_dirty = SDL_TRUE;
@@ -2806,14 +2910,21 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
           if (editpos < 0) editpos = 0;
           switch (ev.key.keysym.sym) {
           case SDLK_ESCAPE:
+            secret_clear(editbuf, sizeof editbuf);
             editing = 0;
             break;
           case SDLK_RETURN:
           case SDLK_KP_ENTER:
-            /* Save note */
             editbuf[editlen] = 0;
-            cfg_set_bookmark_note(host, port, editbuf);
+            const char *script = !strncmp(editbuf, "login=", 6) ? editbuf + 6 : editbuf;
+            if (!(editing == 2 ? cfg_store_login(host, port, script)
+                               : cfg_set_bookmark_note(host, port, editbuf))) {
+              menu_draw_message_timed("Save failed. Check entry and OS keyring.", 2500);
+              break;
+            }
+            secret_clear(editbuf, sizeof editbuf);
             note = cfg_get_bookmark_note(host, port);
+            state = cfg_login_state(host, port);
             editing = 0;
             break;
           case SDLK_LEFT:
@@ -2850,16 +2961,23 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
           default:
             {
               int uc = ev.key.keysym.unicode;
+              int limit = editing == 2 ? LOGIN_SIZE - 1 : (int)sizeof editbuf - 1;
               if (menu_is_paste_key(&ev)) {
-                char clip[256];
-                int ci, cn = clipboard_get_line(clip, sizeof(clip));
-                for (ci = 0; ci < cn && editlen < (int)sizeof(editbuf) - 2; ci++) {
+                char clip[sizeof editbuf + 1];
+                int ci, cn = editing == 2 ? clipboard_get_field(clip, sizeof clip) : clipboard_get_line(clip, sizeof clip);
+                if (cn < 0 || cn > limit - editlen) {
+                  secret_clear(clip, sizeof clip);
+                  menu_draw_message_timed("Paste a shorter ASCII line.", 2000);
+                  break;
+                }
+                for (ci = 0; ci < cn; ci++) {
                   memmove(editbuf + editpos + 1, editbuf + editpos, editlen - editpos);
                   editbuf[editpos] = clip[ci];
                   editpos++;
                   editlen++;
                   editbuf[editlen] = 0;
                 }
+                secret_clear(clip, sizeof clip);
                 break;
               }
               if (ev.key.keysym.mod & (KMOD_CTRL | KMOD_META)) {
@@ -2867,7 +2985,7 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
               }
               if ((uc < 32 || uc >= 127) && ev.key.keysym.sym >= 32 && ev.key.keysym.sym < 127)
                 uc = ev.key.keysym.sym;
-              if (uc >= 32 && uc < 127 && editlen < (int)sizeof(editbuf) - 2) {
+              if (uc >= 32 && uc < 127 && editlen < limit) {
                 /* insert at the cursor, pushing the rest of the text right */
                 memmove(editbuf + editpos + 1, editbuf + editpos, editlen - editpos);
                 editbuf[editpos] = (char)uc;
@@ -2885,7 +3003,30 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
           case SDLK_q:
             done = 1;
             break;
+          case SDLK_f:
+          case SDLK_m:
+            if (ev.key.keysym.sym == SDLK_f) {
+              if (state > LOGIN_NONE && menu_confirm("Forget this board's saved login? (Y/N)") &&
+                  !cfg_forget_login(host, port))
+                menu_draw_message_timed("Could not forget login. Check OS keyring.", 2500);
+            } else if (state == LOGIN_HELD) {
+              if (menu_confirm("Enable this old login for the selected board? (Y/N)") &&
+                  !cfg_migrate_login(host, port))
+                menu_draw_message_timed("Could not enable login.", 2200);
+            } else if (state == LOGIN_LEGACY && !cfg_migrate_login(host, port)) {
+              menu_draw_message_timed("Login disabled. Plaintext remains in notes.", 3000);
+            }
+            state = cfg_login_state(host, port);
+            note = cfg_get_bookmark_note(host, port);
+            break;
+          case SDLK_l:
+            if (state == LOGIN_ERROR) break;
+            editing = 2;
+            editbuf[0] = 0;
+            editlen = editpos = 0;
+            break;
           case SDLK_e:
+            if (state == LOGIN_ERROR) break;
             /* Start editing */
             editing = 1;
             if (note && note[0]) {
@@ -2906,6 +3047,7 @@ void menu_show_bookmark_info(const char *alias, const char *host, int port) {
     }
     SDL_Delay(20);
   }
+  secret_clear(editbuf, sizeof editbuf);
 }
 
 
@@ -2989,7 +3131,7 @@ int menu_macros(void) {
           break;
         case SDLK_RETURN:
         case SDLK_KP_ENTER: {
-          char key[12];
+          char key[20];
           editbuf[editlen] = 0;
           snprintf(cfg_macros[sel], sizeof(cfg_macros[sel]), "%s", editbuf);
           snprintf(key, sizeof(key), "macro%d", sel);
@@ -3100,6 +3242,8 @@ void menu_print_bookmark(int slot, int col, char *text) {
 
 
 void menu_draw_bookmarks_sel(int selected) {
+  int base = selected / 40 * 40;
+  selected -= base;
   int i;
   int cx = menu_width / 2;
   Uint32 solidbg = SDL_MapRGBA(menu_surface->format, 0x0a, 0x0a, 0x1e, SDL_ALPHA_OPAQUE);
@@ -3127,7 +3271,7 @@ void menu_draw_bookmarks_sel(int selected) {
       SDL_FillRect(menu_surface, &r, selectcolor);
     }
     menu_print_bookmark(i, 0,
-      (i < cfg_numbookmarks) ? cfg_bookmark_alias[i] : NULL);
+      (base + i < cfg_numbookmarks) ? cfg_bookmark_alias[base + i] : NULL);
   }
 
   /* Right column: slots 20-39 */
@@ -3138,7 +3282,7 @@ void menu_draw_bookmarks_sel(int selected) {
       SDL_FillRect(menu_surface, &r, selectcolor);
     }
     menu_print_bookmark(i, 1,
-      (i + 20 < cfg_numbookmarks) ? cfg_bookmark_alias[i + 20] : NULL);
+      (base + i + 20 < cfg_numbookmarks) ? cfg_bookmark_alias[base + i + 20] : NULL);
   }
 
   /* Hint */
@@ -3730,7 +3874,8 @@ int menu_options(const char *capture_state) {
       gfx_vbl();
       redraw = 0;
     }
-    while (SDL_PollEvent(&ev)) {
+    /* Apply each key in order. A queued Escape must not discard a change. */
+    while (!result && SDL_PollEvent(&ev)) {
       if (ev.type == SDL_QUIT) exit(0);
       if (ev.type == SDL_KEYDOWN) {
         int uc = ev.key.keysym.unicode;

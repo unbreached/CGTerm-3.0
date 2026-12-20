@@ -36,10 +36,11 @@ void fs_petscii_name_to_display(const char *src, char *dst, size_t dstsz) {
 
 
 /* Initialize an empty file selector */
-FileSelector *fs_new(const char *title, const char *path) {
+FileSelector *fs_new(const char *title, const char *path, int images_first) {
   FileSelector *fs;
 
   filesperpage = (menu_height - 70) / 14;
+  if (menu_painter) filesperpage = 10;
   if (filesperpage < 5) filesperpage = 5;
 
   if ((fs = malloc(sizeof(*fs))) == NULL) {
@@ -47,6 +48,7 @@ FileSelector *fs_new(const char *title, const char *path) {
   }
 
   fs->title = (char *)title;
+  fs->images_first = menu_painter && images_first;
   fs->numentries = 0;
   fs->current = 0;
   fs->offset = 0;
@@ -79,17 +81,23 @@ void fs_free(FileSelector *fs) {
 }
 
 
+Dir *fs_listing(FileSelector *fs, const char *path) {
+  if (fs->images_first) return dir_read_browser(path);
+  return dir_read(path);
+}
+
 signed int fs_read_dir(FileSelector *fs, const char *path) {
   fs->offset = 0;
   fs->current = 0;
   fs->selectedfile = NULL;
+  fs->numtagged = 0;
   if (fs->numentries) {
     dir_free(fs->dir);
     fs->dir = NULL;
     fs->numentries = 0;
   }
   fs->filesperpage = filesperpage;
-  if ((fs->dir = dir_read(path)) == NULL) {
+  if ((fs->dir = fs_listing(fs, path)) == NULL) {
     /* couldn't read device... */
     char errmsg[256];
     snprintf(errmsg, sizeof(errmsg), "Cannot access path: %s", path);
@@ -97,7 +105,7 @@ signed int fs_read_dir(FileSelector *fs, const char *path) {
     menu_show();
     return(-1);
   }
-  if (fs->dir->blocksfree >= 0) {
+  if (!menu_painter && fs->dir->blocksfree >= 0) {
     /* inside a disk image the first list line is the CBM directory header
      * (0 "DISK NAME" ID 2A), so one entry fewer fits on a page */
     fs->filesperpage = filesperpage - 1;
@@ -183,6 +191,10 @@ static void fs_format_header(FileSelector *fs, char *display, size_t sz) {
 
 
 void fs_draw_name(FileSelector *fs, int entry, int line, int selected) {
+  if (menu_painter) {
+    if (selected) fs_draw(fs);
+    return;
+  }
   DirEntry *de;
   char display[32];
   int etype;
@@ -218,6 +230,10 @@ int fs_toggle_tag(FileSelector *fs, int entry) {
 
 /* Draw file selector */
 void fs_draw(FileSelector *fs) {
+  if (menu_painter) {
+    menu_page(PAGE_BROWSER, fs->title, NULL, 0, 0);
+    return;
+  }
   DirEntry *de;
   char display[32];
   int l;

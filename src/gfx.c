@@ -4,15 +4,25 @@
 #include <math.h>
 #include <SDL.h>
 #include "gfx.h"
+#include "replace.h"
 #include "menu.h"
 #include "config.h"
 #include "paths.h"
 #include "cp437font.h"
 #include "kernal.h"
+#include "tab_limits.h"
 
-unsigned char gfx_0400_buffer[80000];
-unsigned char gfx_d800_buffer[80000];
-unsigned char gfx_bg_buffer[80000];   /* per-cell background color (ANSI mode) */
+/* The live grid stays contiguous for terminal emulation. Only the line
+ * leaving the top is copied to the per-tab ring, regardless of its depth. */
+typedef struct {
+  unsigned char chars[80], fg[80], bg[80];
+} HistoryLine;
+static struct {
+  HistoryLine lines[GFX_HISTORY_LIMIT];
+  int next;
+} history[MAX_BOARD_TABS];
+static int history_slot;
+static unsigned char gfx_0400_buffer[80 * 50], gfx_d800_buffer[80 * 50], gfx_bg_buffer[80 * 50];
 unsigned char *gfx_0400 = gfx_0400_buffer;
 unsigned char *gfx_d800 = gfx_d800_buffer;
 unsigned char *gfx_bg = gfx_bg_buffer;
@@ -47,6 +57,8 @@ static int cursor_hidden = 0;   /* gfx_cursor_show(0): no blink at all */
  * and cgedit keep the plain window). The text is kept as ASCII and converted
  * to the active font's codes at draw time. */
 static int gfx_status_rows = 0;
+static int custom_status_rows;
+static void (*status_renderer)(SDL_Surface *, int, int, int);
 static int gfx_desktop_w = 0;   /* desktop resolution, captured before the first */
 static int gfx_desktop_h = 0;   /* SDL_SetVideoMode so we can clamp the zoom to it */
 static char status_text[81];
@@ -55,11 +67,12 @@ static unsigned char status_bg = 0;
 static int status_dirty = 0;
 static void gfx_draw_status_row(void);
 static void art_tick(int had_output);
-static SDL_bool dirty[25];
+static SDL_bool dirty[50];
 static Uint8 fgcolor = 1, bgcolor = 0;
 static int font;
 static SDL_Surface *fontlist[3];
 static SDL_Surface *rawfont[3];
+const SDL_Surface *gfx_petscii_rom(void) { return rawfont[0]; }
 static SDL_Color palette[] = {
   {0x00, 0x00, 0x00},
   {0xFF, 0xFF, 0xFF},
@@ -263,23 +276,23 @@ int gfx_max_zoom(void) {
   /* The font atlas is 256 glyphs wide. In 40 columns at zoom 8 that is
    * 16384 px, which SDL refuses, leaving NULL fonts and a blank window (and
    * a saved zoom that failed at the next start). 7 is the 40-column limit. */
-  int top = (cfg_columns == 40) ? 7 : 8;
+  int top = (cfg_signal_profile || cfg_columns == 40) ? 7 : 8;
   if (gfx_desktop_w <= 0 || gfx_desktop_h <= 0) return top;
   avail_w = gfx_desktop_w;
   avail_h = gfx_desktop_h - 80;   /* title bar + taskbar/menu-bar headroom */
   for (z = top; z > 1; --z) {
-    if (GFX_WIDTH * z <= avail_w && (GFX_HEIGHT + 8) * z <= avail_h) return z;
+    if (GFX_WIDTH * z <= avail_w && (GFX_HEIGHT + (custom_status_rows ? 8 * custom_status_rows : 8)) * z <= avail_h) return z;
   }
   return 1;
 }
 
 /* Clamp a requested zoom to something that is both displayable and valid for
- * the current column mode (80 columns needs an even zoom). */
+ * the current column mode (the classic 80-column renderer needs even zoom). */
 static int gfx_clamp_zoom(int z) {
   int mx = gfx_max_zoom();
   if (z > mx) z = mx;
   if (z < 1) z = 1;
-  if (cfg_columns == 80 && (z & 1)) { z -= 1; if (z < 2) z = 2; }
+  if (!cfg_signal_profile && cfg_columns == 80 && (z & 1)) { z -= 1; if (z < 2) z = 2; }
   return z;
 }
 
@@ -291,7 +304,7 @@ int gfx_init(int fullscreen, char *appname) {
   if (cfg_columns == 40) {
     charwidth = 8 * cfg_zoom;
   } else {
-    if (cfg_zoom == 1 || cfg_zoom == 3) {
+    if (!cfg_signal_profile && (cfg_zoom == 1 || cfg_zoom == 3)) {
       printf("Warning: must use zoom 2 or 4 for 80 column mode\n");
       cfg_zoom = 2;
     }
@@ -303,11 +316,11 @@ int gfx_init(int fullscreen, char *appname) {
   borderleft = 0;
   borderright = 0;
 
-  gfx_offset = gfx_maxoffset = sizeof(gfx_0400_buffer) - cfg_columns * 25;
+  gfx_offset = gfx_maxoffset = GFX_HISTORY_LIMIT * cfg_columns;
   gfx_history_rows = 0;   /* old rows are wrapped for the previous width */
-  gfx_0400 = gfx_0400_buffer + gfx_maxoffset;
-  gfx_d800 = gfx_d800_buffer + gfx_maxoffset;
-  gfx_bg = gfx_bg_buffer + gfx_maxoffset;
+  gfx_0400 = gfx_0400_buffer;
+  gfx_d800 = gfx_d800_buffer;
+  gfx_bg = gfx_bg_buffer;
 
   /* Pick the scaling filter sdl12-compat uses when it stretches our surface to
    * the window: linear (smooth) in fill mode, nearest (crisp pixels) otherwise.
@@ -324,9 +337,9 @@ int gfx_init(int fullscreen, char *appname) {
     return(1);
   }
   atexit(SDL_Quit);
-  /* nothing uses the mouse position; without this a mouse moving over the
-   * window fills the event queue and delays or drops key presses */
-  SDL_EventState(SDL_MOUSEMOTION, SDL_IGNORE);
+  /* SDL 1.2 flushes queued input on SDL_EventState. Set it once, before
+   * there can be any pending keystrokes, including for the desktop shell. */
+  SDL_EventState(SDL_MOUSEMOTION, status_renderer ? SDL_ENABLE : SDL_IGNORE);
   vidinfo = SDL_GetVideoInfo();
   if ((gfx_bpp = vidinfo->vfmt->BitsPerPixel) < 15) {
     gfx_bpp = 16;
@@ -341,7 +354,7 @@ int gfx_init(int fullscreen, char *appname) {
   /* A stale or hand-edited config can carry a zoom too large for this display,
    * which opens as an unusable black window (issue #12). Clamp it, and persist
    * the corrected value so the config stops fighting us. */
-  if (cfg_columns == 40 && cfg_zoom > 7) {
+  if ((cfg_signal_profile || cfg_columns == 40) && cfg_zoom > 7) {
     cfg_zoom = 7;                 /* atlas limit, fullscreen included */
     charwidth = 8 * cfg_zoom;
     charheight = 8 * cfg_zoom;
@@ -358,7 +371,7 @@ int gfx_init(int fullscreen, char *appname) {
       gfx_width = cfg_zoom * GFX_WIDTH;
       gfx_height = cfg_zoom * GFX_HEIGHT;
       snprintf(val, sizeof(val), "%d", cfg_zoom & 0xff);
-      cfg_save_setting("zoom", val);
+      if (!status_renderer) cfg_save_setting("zoom", val);
     }
   }
   if ((gfx_screen = SDL_SetVideoMode(gfx_width, gfx_height + gfx_status_rows * charheight, gfx_bpp, (SDL_FULLSCREEN * fullscreen)|(fullscreen ? 0 : SDL_RESIZABLE)|SDL_ANYFORMAT|SDL_SWSURFACE)) == NULL) {
@@ -366,7 +379,7 @@ int gfx_init(int fullscreen, char *appname) {
     return(1);
   }
   SDL_WM_SetCaption(appname, appname);
-  SDL_ShowCursor(SDL_DISABLE);  /* keyboard-driven terminal: hide the OS mouse cursor */
+  SDL_ShowCursor(status_renderer ? SDL_ENABLE : SDL_DISABLE);
   SDL_EnableKeyRepeat(SDL_DEFAULT_REPEAT_DELAY, SDL_DEFAULT_REPEAT_INTERVAL);
 
   /* Load C64 character ROM fonts based on charset setting */
@@ -576,19 +589,28 @@ void gfx_scroll_line(int srcline, int dstline) {
 
 void gfx_cls(void) {
   resetcursor();   /* otherwise the blink phase XORs a stray 0x80 into the blank cell */
-  memset(gfx_0400, 32, cfg_columns * 25);
-  memset(gfx_d800, fgcolor, cfg_columns * 25);
-  memset(gfx_bg, 0, cfg_columns * 25);
+  memset(gfx_0400, 32, cfg_columns * cfg_rows);
+  memset(gfx_d800, fgcolor, cfg_columns * cfg_rows);
+  memset(gfx_bg, 0, cfg_columns * cfg_rows);
   memset(dirty, SDL_TRUE, sizeof(dirty));
 }
 
 
 void gfx_scrollup(void) {
   resetcursor();   /* don't scroll an inverted cursor glyph up into the text */
-  if (gfx_history_rows < gfx_maxoffset / cfg_columns) ++gfx_history_rows;
-  memmove(gfx_0400_buffer, gfx_0400_buffer + cfg_columns, sizeof(gfx_0400_buffer) - (26 - cfg_rows) * cfg_columns);
-  memmove(gfx_d800_buffer, gfx_d800_buffer + cfg_columns, sizeof(gfx_d800_buffer) - (26 - cfg_rows) * cfg_columns);
-  memmove(gfx_bg_buffer, gfx_bg_buffer + cfg_columns, sizeof(gfx_bg_buffer) - (26 - cfg_rows) * cfg_columns);
+  int next = history[history_slot].next;
+  HistoryLine *line = &history[history_slot].lines[next];
+  memcpy(line->chars, gfx_0400, cfg_columns);
+  memcpy(line->fg, gfx_d800, cfg_columns);
+  memcpy(line->bg, gfx_bg, cfg_columns);
+  history[history_slot].next = (next + 1) % GFX_HISTORY_LIMIT;
+  if (gfx_history_rows < GFX_HISTORY_LIMIT) ++gfx_history_rows;
+  /* Hold the page steady while new text arrives. */
+  if (gfx_offset < gfx_maxoffset && gfx_offset > 0) gfx_offset -= cfg_columns;
+  int cells = (cfg_rows - 1) * cfg_columns;
+  memmove(gfx_0400, gfx_0400 + cfg_columns, cells);
+  memmove(gfx_d800, gfx_d800 + cfg_columns, cells);
+  memmove(gfx_bg, gfx_bg + cfg_columns, cells);
   memset(gfx_0400 + (cfg_rows - 1) * cfg_columns, 32, cfg_columns);
   memset(gfx_d800 + (cfg_rows - 1) * cfg_columns, fgcolor, cfg_columns);
   memset(gfx_bg + (cfg_rows - 1) * cfg_columns, 0, cfg_columns);
@@ -647,37 +669,39 @@ void gfx_conv_screen_to_pet(unsigned char *chars, unsigned char *colors, unsigne
 
 int gfx_savescreen_failed = 0;   /* set by the last gfx_savescreen() */
 
+static unsigned char *view_line(int row, unsigned char *plane) {
+  int back = (gfx_maxoffset - gfx_offset) / cfg_columns - row;
+  if (back <= 0) return plane - back * cfg_columns;
+  int line = (history[history_slot].next + GFX_HISTORY_LIMIT - back) % GFX_HISTORY_LIMIT;
+  HistoryLine *h = &history[history_slot].lines[line];
+  return plane == gfx_0400 ? h->chars : plane == gfx_d800 ? h->fg : h->bg;
+}
+
+void gfx_scroll_view(int rows) {
+  int offset = gfx_offset + cfg_columns * rows;
+  int oldest = gfx_maxoffset - gfx_history_rows * cfg_columns;
+  if (offset < oldest) offset = oldest;
+  if (offset > gfx_maxoffset) offset = gfx_maxoffset;
+  if (offset != gfx_offset) gfx_set_offset(offset);
+}
+
 void gfx_savescreen(char *filename) {
-  unsigned char converted[256 * 3 + 1];   /* room for any column count */
-  FILE *f_screen;
+  unsigned char data[50 * 256 * 3 + 1];  /* up to three bytes per cell */
+  size_t used = 0;
+  char fpath[1024];
   int row, lastcolor = 256, reverse = 0;
-
   resetcursor();
-
-  /* If filename contains a path separator, use it as-is.
-   * Otherwise prepend home/Downloads. */
-  {
-    char fpath[1024];
-    if (strchr(filename, '/') || strchr(filename, '\\')) {
-      snprintf(fpath, sizeof(fpath), "%s", filename);
-    } else {
-      snprintf(fpath, sizeof(fpath), "%s/Downloads/%s", cfg_homedir, filename);
-    }
-
-    if ((f_screen = fopen(fpath, "wb"))) {
-      for (row = 0; row < 25; ++row) {
-        gfx_conv_screen_to_pet(gfx_0400_buffer + gfx_offset + row * cfg_columns,
-          gfx_d800_buffer + gfx_offset + row * cfg_columns,
-          converted, &lastcolor, &reverse, row == 24 ? 0 : 1, cfg_columns);
-        fputs((const char *)converted, f_screen);
-      }
-      gfx_savescreen_failed = (ferror(f_screen) != 0);
-      if (fclose(f_screen) != 0) gfx_savescreen_failed = 1;
-    } else {
-      gfx_savescreen_failed = 1;
-      printf("Couldn't open %s for writing\n", fpath);
-    }
+  if (strchr(filename, '/') || strchr(filename, '\\'))
+    snprintf(fpath, sizeof fpath, "%s", filename);
+  else
+    snprintf(fpath, sizeof fpath, "%s/Downloads/%s", cfg_homedir, filename);
+  for (row = 0; row < cfg_rows; ++row) {
+    gfx_conv_screen_to_pet(view_line(row, gfx_0400),
+                           view_line(row, gfx_d800),
+                           data + used, &lastcolor, &reverse, row != cfg_rows-1, cfg_columns);
+    used += strlen((const char *)data + used);
   }
+  gfx_savescreen_failed = !cfg_replace_binary(fpath, "", data, used);
 }
 
 
@@ -689,14 +713,16 @@ void gfx_draw_line(int ypos) {
   src.h = charheight;
   dest.w = charwidth;
   dest.h = charheight;
+  unsigned char *chars = view_line(ypos, gfx_0400), *ink = view_line(ypos, gfx_d800);
+  unsigned char *bg = view_line(ypos, gfx_bg);
   for (xpos = 0; xpos < cfg_columns; ++xpos) {
-    src.x = gfx_0400_buffer[gfx_offset + ypos * cfg_columns + xpos] * charwidth;
-    src.y = gfx_d800_buffer[gfx_offset + ypos * cfg_columns + xpos] * charheight;
+    src.x = chars[xpos] * charwidth;
+    src.y = ink[xpos] * charheight;
     dest.x = xpos * charwidth;
-    dest.y = ypos * charheight;
+    dest.y = gfx_terminal_top() + ypos * charheight;
     /* ANSI mode (font 2): fill cell with per-cell BG color first */
     if (font == 2) {
-      unsigned char bgc = gfx_bg_buffer[gfx_offset + ypos * cfg_columns + xpos];
+      unsigned char bgc = bg[xpos];
       SDL_FillRect(gfx_screen, &dest, SDL_MapRGB(gfx_screen->format,
         vga_palette[bgc].r, vga_palette[bgc].g, vga_palette[bgc].b));
     }
@@ -709,7 +735,7 @@ void gfx_draw_line(int ypos) {
     int ch = charheight / 8;
     if (ch < 2) ch = 2;
     cr.x = gfx_cursx * charwidth;
-    cr.y = gfx_cursy * charheight + charheight - ch;
+    cr.y = gfx_terminal_top() + gfx_cursy * charheight + charheight - ch;
     cr.w = charwidth;
     cr.h = ch;
     SDL_FillRect(gfx_screen, &cr, SDL_MapRGB(gfx_screen->format, 0xAA, 0xAA, 0xAA));
@@ -720,7 +746,7 @@ void gfx_draw_line(int ypos) {
     src.x = 0;
     src.y = ypos * charheight - gfx_menu_ypos;
     dest.x = gfx_menu_xpos;
-    dest.y = ypos * charheight;
+    dest.y = gfx_terminal_top() + ypos * charheight;
     /* menu_composite is the window-sized, scaled copy of the design surface */
     SDL_BlitSurface(menu_composite, &src, gfx_screen, &dest);
   }
@@ -769,9 +795,24 @@ static char screencode_to_ascii(unsigned char sc, int fnt) {
   return ' ';
 }
 
-void gfx_status_enable(int on) {
-  gfx_status_rows = on ? 1 : 0;
+void gfx_set_status_renderer(void (*renderer)(SDL_Surface *, int, int, int), int rows) {
+  status_renderer = renderer;
+  custom_status_rows = renderer ? rows : 0;
+  gfx_status_rows = custom_status_rows;
 }
+static int (*top_provider)(void);
+void gfx_set_top_provider(int (*provider)(void)) { top_provider = provider; }
+int gfx_terminal_top(void) {
+  return status_renderer && gfx_status_rows && top_provider && top_provider() ? 10 * cfg_zoom : 0;
+}
+
+int gfx_has_status_renderer(void) { return status_renderer != NULL; }
+
+void gfx_status_enable(int on) {
+  gfx_status_rows = on ? (status_renderer ? custom_status_rows : 1) : 0;
+}
+
+void gfx_status_refresh(void) { status_dirty = 1; }
 
 int gfx_status_enabled(void) {
   return gfx_status_rows;
@@ -790,6 +831,13 @@ void gfx_status_set(const char *text, unsigned char fg, unsigned char bg) {
 
 static void gfx_draw_status_row(void) {
   int xpos;
+  if (status_renderer) {
+    status_renderer(gfx_screen, 25 * charheight, gfx_width, gfx_status_rows * charheight);
+    int top = gfx_terminal_top();
+    if (top) SDL_UpdateRect(gfx_screen, 0, 0, gfx_width, top);
+    SDL_UpdateRect(gfx_screen, 0, top + 25 * charheight, gfx_width, gfx_status_rows * charheight - top);
+    return;
+  }
   SDL_Rect src, dest;
 
   src.w = charwidth;
@@ -819,11 +867,11 @@ int gfx_screen_to_text(char *out, size_t outsz) {
   size_t n = 0;
 
   if (!out || outsz == 0) return 0;
-  for (y = 0; y < 25 && n + 2 < outsz; y++) {
+  for (y = 0; y < cfg_rows && n + 2 < outsz; y++) {
     int last = -1;
     char line[81];
     for (x = 0; x < cfg_columns && x < 80; x++) {
-      line[x] = screencode_to_ascii(gfx_0400[y * cfg_columns + x], font);
+      line[x] = screencode_to_ascii(view_line(y, gfx_0400)[x], font);
       if (line[x] != ' ') last = x;
     }
     for (x = 0; x <= last && n + 2 < outsz; x++) out[n++] = line[x];
@@ -833,12 +881,22 @@ int gfx_screen_to_text(char *out, size_t outsz) {
   return (int)n;
 }
 
+#include "monitor.h"
+
 void gfx_vbl(void) {
+  static int last_top;
+  int top = gfx_terminal_top();
+  if (top != last_top) {
+    last_top = top;
+    memset(dirty, SDL_TRUE, sizeof dirty);
+    status_dirty = 1;
+  }
   int first, last, l;
 
   int blink_on = (((SDL_GetTicks() - cursor_epoch) / CURSOR_HALF_MS) & 1) != 0;
 
-  if (cursor_hidden) {
+  if (cursor_hidden || gfx_offset != gfx_maxoffset) {
+    resetcursor();
     /* ESC[?25l, splash, background image: no blink at all */
   } else if (blink_on && !cursorvis) {
     invertcursor();
@@ -861,18 +919,23 @@ void gfx_vbl(void) {
 
   first = 25;
   last = -1;
-  for (l = 0; l < 25; ++l) {
-    if (dirty[l]) {
-      gfx_draw_line(l);
-      dirty[l] = SDL_FALSE;
-      if (l < first) {
-	first = l;
-      }
-      last = l;
-    }
+  int lines = cfg_rows > 25 ? cfg_rows : 25;
+  for (l = 0; l < lines; ++l) {
+    if (!dirty[l]) continue;
+    if (last == -1) first = l;
+    last = l;
   }
-  if (first != 25) {
-    SDL_UpdateRect(gfx_screen, 0, first * charheight, gfx_width, (last - first) * charheight + charheight);
+  if (last >= 0) {
+    int native = cfg_crt || cfg_display != C64_ROM || (cfg_signal_profile && (cfg_columns == 80 || font == 2));
+    if (native && monitor_frame(top)) {
+      SDL_UpdateRect(gfx_screen, 0, top, gfx_width, gfx_height);
+    } else {
+      /* Legacy renderers and a missing strike file retain the 25-row grid. */
+      for (l = 0; l < 25; ++l) if (dirty[l]) gfx_draw_line(l);
+      SDL_UpdateRect(gfx_screen, 0, top, gfx_width, gfx_height);
+    }
+    memset(dirty, 0, sizeof dirty);
+    first = 0;
   }
   if (gfx_status_rows && (status_dirty || first != 25)) {
     gfx_draw_status_row();
@@ -897,7 +960,7 @@ void gfx_setcursxy(int x, int y) {
      gfx_cursy * cfg_columns + gfx_cursx feeds every screen write, so this is
      the last line of defence against an out-of-range cursor from any caller. */
   if (x < 0) x = 0; else if (x >= cfg_columns) x = cfg_columns - 1;
-  if (y < 0) y = 0; else if (y > 24) y = 24;
+  if (y < 0) y = 0; else if (y >= cfg_rows) y = cfg_rows-1;
   gfx_cursx = x;
   gfx_cursy = y;
 }
@@ -1032,7 +1095,7 @@ void gfx_toggle_fullscreen(void) {
     }
     gfx_screen = ns;
     SDL_WM_GrabInput(SDL_GRAB_OFF);
-    SDL_ShowCursor(SDL_DISABLE);  /* stay hidden in windowed mode too */
+    SDL_ShowCursor(status_renderer ? SDL_ENABLE : SDL_DISABLE);
     cfg_fullscreen = 0;
   } else {
     SDL_Surface *ns = SDL_SetVideoMode(gfx_width, gfx_height + gfx_status_rows * charheight, gfx_bpp, SDL_FULLSCREEN|SDL_ANYFORMAT|SDL_SWSURFACE);
@@ -1041,6 +1104,7 @@ void gfx_toggle_fullscreen(void) {
       return;
     }
     gfx_screen = ns;
+    if (status_renderer) SDL_ShowCursor(SDL_ENABLE);
     cfg_fullscreen = 1;
   }
   /* Regenerate fonts — SDL_SetVideoMode may invalidate surfaces on some platforms */
@@ -1089,7 +1153,7 @@ void gfx_reload_charset(void) {
 
 static int saved_zoom = 0;  /* remember zoom before 80-col switch */
 
-void gfx_set_columns(int cols) {
+static void set_columns(int cols, int persist) {
   int old_columns = cfg_columns, old_zoom = cfg_zoom, old_saved_zoom = saved_zoom;
   int old_charwidth = charwidth, old_charheight = charheight;
   int old_width = gfx_width, old_height = gfx_height;
@@ -1121,7 +1185,7 @@ void gfx_set_columns(int cols) {
                                   * font surface and dirty[] overflow */
   } else {
     /* Save zoom before forcing it for 80 cols */
-    if (cfg_zoom == 1 || cfg_zoom == 3) {
+    if (!cfg_signal_profile && (cfg_zoom == 1 || cfg_zoom == 3)) {
       saved_zoom = cfg_zoom;
       cfg_zoom = 2;
     }
@@ -1132,7 +1196,9 @@ void gfx_set_columns(int cols) {
   gfx_width = cfg_zoom * GFX_WIDTH;
   gfx_height = cfg_zoom * GFX_HEIGHT;
 
-  {
+  /* At even zoom the 40 and 80 column grids occupy the same surface.
+   * Keep the window in place instead of generating resize/focus events. */
+  if (old_zoom != cfg_zoom) {
     SDL_Surface *newscreen = SDL_SetVideoMode(gfx_width, gfx_height + gfx_status_rows * charheight, gfx_bpp,
         (SDL_FULLSCREEN * cfg_fullscreen)|(cfg_fullscreen ? 0 : SDL_RESIZABLE)|SDL_ANYFORMAT|SDL_SWSURFACE);
     if (newscreen == NULL) {
@@ -1150,11 +1216,11 @@ void gfx_set_columns(int cols) {
     gfx_screen = newscreen;
   }
 
-  {
+  if (persist) {
     char val[8];
     snprintf(val, sizeof(val), "%d", cfg_columns);
     cfg_save_setting("columns", val);
-    if (cfg_zoom != old_zoom) {
+    if (!status_renderer && cfg_zoom != old_zoom) {
       snprintf(val, sizeof(val), "%d", cfg_zoom & 0xff);
       cfg_save_setting("zoom", val);
     }
@@ -1169,11 +1235,11 @@ void gfx_set_columns(int cols) {
   fontlist[2] = gfx_createfont_ansi(rawfont[2], cfg_zoom, vga_palette);
 
   /* Reset buffer pointers */
-  gfx_offset = gfx_maxoffset = sizeof(gfx_0400_buffer) - cfg_columns * 25;
+  gfx_offset = gfx_maxoffset = GFX_HISTORY_LIMIT * cfg_columns;
   gfx_history_rows = 0;   /* old rows are wrapped for the previous width */
-  gfx_0400 = gfx_0400_buffer + gfx_maxoffset;
-  gfx_d800 = gfx_d800_buffer + gfx_maxoffset;
-  gfx_bg = gfx_bg_buffer + gfx_maxoffset;
+  gfx_0400 = gfx_0400_buffer;
+  gfx_d800 = gfx_d800_buffer;
+  gfx_bg = gfx_bg_buffer;
 
   /* Resize menu overlay */
   if (menu_init(gfx_width, gfx_height)) {
@@ -1195,8 +1261,81 @@ void gfx_set_columns(int cols) {
 }
 
 
+void gfx_set_columns(int cols) {
+  set_columns(cols, 1);
+}
+
+/* SDL surfaces belong to the window. Save only terminal data, including
+ * history, and remove the blinking cursor before sampling any cell. */
+int gfx_select_tab(int slot, int fresh, int cols, int profile) {
+  typedef struct {
+    unsigned char chars[sizeof gfx_0400_buffer], ink[sizeof gfx_d800_buffer], bg[sizeof gfx_bg_buffer];
+    int x, y, direction, offset, rows, font, hidden;
+    Uint8 fg, background, cell;
+  } Screen;
+  static Screen saved[MAX_BOARD_TABS];
+  static int current;
+  if ((unsigned)slot >= MAX_BOARD_TABS || (cols != 40 && cols != 80)) return 0;
+  resetcursor();
+  Screen *s = &saved[current];
+  if (current != slot) {
+    memcpy(s->chars, gfx_0400_buffer, sizeof s->chars);
+    memcpy(s->ink, gfx_d800_buffer, sizeof s->ink);
+    memcpy(s->bg, gfx_bg_buffer, sizeof s->bg);
+    s->x = gfx_cursx;
+    s->y = gfx_cursy;
+    s->direction = gfx_cursdirection;
+    s->offset = gfx_offset;
+    s->rows = gfx_history_rows;
+    s->font = font;
+    s->hidden = cursor_hidden;
+    s->fg = fgcolor;
+    s->background = bgcolor;
+    s->cell = ansi_cell_bg;
+  }
+  if ((unsigned)profile >= PROFILE_COUNT || (profile != C64_ROM && !load_strikes())) return 0;
+  int previous = cfg_display;
+  cfg_display = profile;
+  set_columns(cols, 0);
+  if (cfg_columns != cols) {
+    cfg_display = previous;
+    return 0;
+  }
+  cfg_rows = profiles[profile].rows;
+  current = history_slot = slot;
+  s = &saved[slot];
+  ansi_cursor_on = SDL_FALSE;
+  if (fresh) {
+    history[slot].next = 0;
+    memset(gfx_0400_buffer, 32, sizeof gfx_0400_buffer);
+    memset(gfx_d800_buffer, 1, sizeof gfx_d800_buffer);
+    memset(gfx_bg_buffer, 0, sizeof gfx_bg_buffer);
+    gfx_cursx = gfx_cursy = gfx_history_rows = cursor_hidden = ansi_cell_bg = 0;
+    gfx_cursdirection = fgcolor = 1;
+    gfx_bgcolor(0);
+    gfx_set_offset(gfx_maxoffset);
+  } else {
+    memcpy(gfx_0400_buffer, s->chars, sizeof s->chars);
+    memcpy(gfx_d800_buffer, s->ink, sizeof s->ink);
+    memcpy(gfx_bg_buffer, s->bg, sizeof s->bg);
+    gfx_cursx = s->x;
+    gfx_cursy = s->y;
+    gfx_cursdirection = s->direction;
+    gfx_history_rows = s->rows;
+    font = s->font;
+    cursor_hidden = s->hidden;
+    fgcolor = s->fg;
+    ansi_cell_bg = s->cell;
+    gfx_bgcolor(s->background);
+    gfx_set_offset(s->offset);
+  }
+  gfx_status_refresh();
+  return 1;
+}
+
 void gfx_set_offset(int offset) {
-  gfx_offset = offset;
+  int oldest = gfx_maxoffset - gfx_history_rows * cfg_columns;
+  gfx_offset = offset < oldest ? oldest : offset > gfx_maxoffset ? gfx_maxoffset : offset;
   memset(dirty, SDL_TRUE, sizeof(dirty));
 }
 
@@ -1286,7 +1425,7 @@ void gfx_paste_rect(int rect_x, int rect_y, int rect_w, int rect_h, unsigned cha
   /* The paste origin is the (movable) cursor, so rect_x/rect_y + the saved
    * rect_w/rect_h can run past the screen. Always advance the source pointer
    * by the full rectangle (to keep rows aligned) but only write cells that
-   * fall inside the 25-row x cfg_columns screen buffer (and dirty[25]). */
+   * fall inside the 25-row x cfg_columns screen buffer (and dirty[50]). */
   for (y = 0; y < rect_h; ++y) {
     int dy = rect_y + y;
     if (dy >= 0 && dy < 25) dirty[dy] = SDL_TRUE;
@@ -1404,7 +1543,8 @@ static int gfx_save_png(SDL_Surface *surf, const char *filename) {
   ihdr[9] = 2;    /* colour type: RGB */
   ihdr[10] = 0; ihdr[11] = 0; ihdr[12] = 0;
 
-  if ((f = fopen(filename, "wb")) != NULL) {
+  char temp[1200];
+  if ((f = open_replacement_mode(filename, temp, sizeof temp, 1)) != NULL) {
     if (fwrite(sig, 1, 8, f) == 8 &&
         png_chunk(f, "IHDR", ihdr, 13) == 0 &&
         png_chunk(f, "IDAT", z, (Uint32)pos) == 0 &&
@@ -1412,7 +1552,8 @@ static int gfx_save_png(SDL_Surface *surf, const char *filename) {
       rc = 0;
     }
     if (fclose(f) != 0) rc = -1;
-    if (rc != 0) remove(filename);
+    if (!rc && file_replace(temp, filename)) rc = -1;
+    if (rc) remove(temp);
   }
   free(raw);
   free(z);
@@ -1426,9 +1567,14 @@ int gfx_save_screenshot(const char *filename) {
   if (l > 4 && (strcmp(filename + l - 4, ".png") == 0 || strcmp(filename + l - 4, ".PNG") == 0)) {
     return gfx_save_png(gfx_screen, filename);
   }
-  if (SDL_SaveBMP(gfx_screen, filename) == 0) {
-    return 0;
-  }
+  char temp[1200];
+  FILE *out = open_replacement_mode(filename, temp, sizeof temp, 1);
+  if (!out) return -1;
+  SDL_RWops *rw = SDL_RWFromFP(out, 0);
+  int ok = rw && SDL_SaveBMP_RW(gfx_screen, rw, 1) == 0 && !ferror(out);
+  if (fclose(out)) ok = 0;
+  if (ok && !file_replace(temp, filename)) return 0;
+  remove(temp);
   return -1;
 }
 
@@ -1985,7 +2131,7 @@ void gfx_crt_shutdown(void) {
 void gfx_fill_cells(int x, int y, int count, int fg, int bg) {
   int offset;
 
-  if (y < 0 || y > 24 || x < 0 || x >= cfg_columns || count <= 0) {
+  if (y < 0 || y >= cfg_rows || x < 0 || x >= cfg_columns || count <= 0) {
     return;
   }
   if (x + count > cfg_columns) {
@@ -2008,7 +2154,7 @@ void gfx_scroll_region(int top, int bottom, int n, int fg, int bg) {
   int rows, abs_n, y;
 
   if (top < 0) top = 0;
-  if (bottom > 24) bottom = 24;
+  if (bottom >= cfg_rows) bottom = cfg_rows - 1;
   if (top > bottom || n == 0) {
     return;
   }
@@ -2052,7 +2198,7 @@ void gfx_scroll_region(int top, int bottom, int n, int fg, int bg) {
 void gfx_insert_cells(int x, int y, int n, int fg, int bg) {
   int offset, moving;
 
-  if (y < 0 || y > 24 || x < 0 || x >= cfg_columns || n <= 0) {
+  if (y < 0 || y >= cfg_rows || x < 0 || x >= cfg_columns || n <= 0) {
     return;
   }
   if (n > cfg_columns - x) {
@@ -2075,7 +2221,7 @@ void gfx_insert_cells(int x, int y, int n, int fg, int bg) {
 void gfx_delete_cells(int x, int y, int n, int fg, int bg) {
   int offset, moving;
 
-  if (y < 0 || y > 24 || x < 0 || x >= cfg_columns || n <= 0) {
+  if (y < 0 || y >= cfg_rows || x < 0 || x >= cfg_columns || n <= 0) {
     return;
   }
   if (n > cfg_columns - x) {
@@ -2095,7 +2241,7 @@ void gfx_delete_cells(int x, int y, int n, int fg, int bg) {
 
 /* Window dragged to a new size (SDL_VIDEORESIZE). The C64 screen is drawn
  * with integer-scaled 8x8 cells, so the window snaps to the nearest whole
- * zoom factor (1x-8x; 80 columns needs an even one) and the new zoom is
+ * zoom factor (1x-8x; classic 80 columns needs an even one) and the new zoom is
  * kept in the config. Dragging a little smaller or larger than the current
  * size therefore steps the zoom like the Options panel does. */
 void gfx_handle_resize(int w, int h) {
@@ -2115,7 +2261,7 @@ void gfx_handle_resize(int w, int h) {
   if (z < 1) z = 1;
   if (z > 8) z = 8;
   if (z > gfx_max_zoom()) z = gfx_max_zoom();   /* never grow past the display (issue #12) */
-  if (cfg_columns == 80 && (z & 1)) z = (z > 1) ? z - 1 : 2;
+  if (!cfg_signal_profile && cfg_columns == 80 && (z & 1)) z = (z > 1) ? z - 1 : 2;
   /* Only re-create the window when the zoom step actually changes. A drag
    * fires a stream of VIDEORESIZE events; re-moding on every one made the
    * window flicker and thrash. While dragging within one zoom step the

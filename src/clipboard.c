@@ -3,6 +3,7 @@
 #include "net.h"
 #include "config.h"
 #include "clipboard.h"
+#include "vault.h"
 
 #ifdef WINDOWS
 #include <windows.h>
@@ -135,7 +136,9 @@ static void clipboard_fetch(void (*sink)(const char *text, int n)) {
     if (h) {
       char *text = (char *)GlobalLock(h);
       if (text) {
-        sink(text, (int)strlen(text));
+        size_t size = GlobalSize(h);
+        if (size > 65536) size = 65536;
+        sink(text, (int)strnlen(text, size));
         GlobalUnlock(h);
       }
     }
@@ -164,6 +167,7 @@ static void clipboard_fetch(void (*sink)(const char *text, int n)) {
         total += len;
       }
     }
+    secret_clear(buf, sizeof buf);
     pclose(fp);
   }
 #endif
@@ -204,8 +208,30 @@ int clipboard_get_line(char *out, int max) {
   line_len = 0;
   line_done = 0;
   clipboard_fetch(line_sink);
+  line_out = NULL;
   while (line_len > 0 && out[line_len - 1] == ' ') line_len--;   /* trailing blanks */
   out[line_len] = 0;
+  return line_len;
+}
+
+/* Passwords must not be trimmed, transliterated or silently truncated. */
+static void field_sink(const char *text, int n) {
+  for (int i = 0; i < n && line_len >= 0; i++) {
+    unsigned char c = (unsigned char)text[i];
+    if (c == '\n' || c == '\r') line_done = 1;
+    else if (line_done || c < 32 || c >= 127 || line_len >= line_max - 1) line_len = -1;
+    else line_out[line_len++] = c;
+  }
+}
+
+int clipboard_get_field(char *out, int max) {
+  if (!out || max < 1) return -1;
+  line_out = out;
+  line_max = max;
+  line_len = line_done = 0;
+  clipboard_fetch(field_sink);
+  line_out = NULL;
+  out[line_len < 0 ? 0 : line_len] = 0;
   return line_len;
 }
 
@@ -245,7 +271,9 @@ int clipboard_copy_text(const char *text) {
 /* Next queued paste byte, or -1 if the queue is empty/drained. */
 int clipboard_paste_byte(void) {
   if (paste_pos < paste_len) {
-    return paste_buf[paste_pos++];
+    int byte = paste_buf[paste_pos];
+    paste_buf[paste_pos++] = 0;
+    return byte;
   }
   return -1;
 }
@@ -255,6 +283,7 @@ int clipboard_paste_pending(void) {
 }
 
 void clipboard_paste_clear(void) {
+  secret_clear(paste_buf, sizeof paste_buf);
   paste_len = 0;
   paste_pos = 0;
   paste_reset_state();

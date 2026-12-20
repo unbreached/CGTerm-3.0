@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Name=CGTerm Signal
+GenericName=BBS Terminal
+GenericName[sv]=BBS-terminal
+GenericName[de]=Mailbox-Terminal
+Comment=Call PETSCII and ANSI bulletin boards
+Comment[sv]=Anslut till BBS:er med PETSCII eller ANSI
+Comment[de]=Mit PETSCII- und ANSI-Mailboxen verbinden
+Exec=cgterm-signal
+Icon=cgterm-signal
+Terminal=false
+Categories=Network;
+Keywords=BBS;Commodore;C64;Telnet;PETSCII;ANSI;

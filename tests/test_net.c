@@ -138,7 +138,26 @@ int main(void) {
   n += take(in + n, (int)sizeof in - n, net_receive);
   CHECK(n == 1 && in[0] == 'x', "a command split across reads is still parsed");
 
-  net_disconnect(); close(peer);
+  puts("[Background tab buffering]");
+  fresh(0);
+  put("abc", 3);
+  CHECK(net_receive_raw() == 'a', "partly consumed a foreground chunk");
+  net_select_tab(1);
+  CHECK(!net_connected(), "no active socket inherited by a new tab");
+  /* Keep each write small enough for a nonblocking socket pair. */
+  for (i = 0; i < 65; ++i) {
+    memset(in, 'A' + i % 26, 1024);
+    put(in, 1024);
+    if (net_poll_tab(0) != 1) break;
+  }
+  CHECK(i == 65 && !net_connected(), "background reads are bounded and leave the foreground alone");
+  close(peer);
+  net_select_tab(0);
+  n = take(out, sizeof out, net_receive_raw);
+  CHECK(n == 2 + 65 * 1024 && out[0] == 'b' && out[1] == 'c', "bytes survive compaction and EOF");
+  for (i = 2; i < n && out[i] == 'A' + ((i - 2) / 1024) % 26; ++i) {}
+  CHECK(i == n && !net_connected(), "resuming drains bytes in order before closing");
+
   printf("\n%s (%d failures)\n", fails ? "SOME CHECKS FAILED" : "ALL CHECKS PASSED", fails);
   return fails != 0;
 }

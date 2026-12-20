@@ -1,3 +1,7 @@
+#include <stdio.h>
+int xfer_validate_filename(const char *filename);
+FILE *xfer_create_output(const char *path);
+
 typedef enum direction {
   DIR_NONE = 0,
   DIR_SEND,

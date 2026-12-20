@@ -3,6 +3,22 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── SIGNAL 3.1.0-beta.1 · DECEMBER 2026 ───
+
+The first Signal desktop beta runs alongside classic CGTerm 3.0.9.
+Read docs/SIGNAL.md for setup and docs/PARITY.md for classic controls.
+
+- Search boards by platform. Save a welcome screen and remember the last tab.
+- Keep four sessions open with separate scrollback and keyboard shortcuts.
+- Switch between PETSCII, ANSI and ATASCII profiles in one window.
+- Browse and create disk images, load or post SEQ files and launch VICE.
+- Choose an Ultimate device on the local network to receive supported files.
+- Play four scene radio streams or preview a simulated dial-up handshake.
+- Use the system credential service for logins and direct TLS where supported.
+
+Public packages use compatible Atari glyphs. Some characters will differ.
+The GitHub pre-release lists platform and signing limitations.
+
 ─── 3.0.9 · DECEMBER 2026 ───
 
 A full review pass: stability, transfers, network, interface, packaging.

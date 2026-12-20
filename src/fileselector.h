@@ -1,5 +1,9 @@
+typedef enum selmode { SEL_DIR, SEL_FILE, SEL_MULTIFILE } SelectMode;
+extern SelectMode select_mode;
+
 typedef struct fileselector {
   char *title;
+  int images_first;
   int numentries;
   int current;
   int offset;
@@ -9,10 +13,11 @@ typedef struct fileselector {
   int numtagged;
   char path[256];
 } FileSelector;
+extern FileSelector *fsel;
 
 
 /* Initialize an empty file selector */
-FileSelector *fs_new(const char *title, const char *path);
+FileSelector *fs_new(const char *title, const char *path, int images_first);
 
 /* Deallocate FileSelector object */
 void fs_free(FileSelector *fs);
@@ -21,6 +26,7 @@ void fs_free(FileSelector *fs);
 void fs_draw_name(FileSelector *fs, int entry, int line, int selected);
 void fs_draw(FileSelector *fs);
 
+Dir *fs_listing(FileSelector *fs, const char *path);
 signed int fs_read_dir(FileSelector *fs, const char *path);
 
 /* Let user select a file */

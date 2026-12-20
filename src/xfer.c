@@ -41,9 +41,8 @@ static void dbg(const char *fmt, ...) {
   if (!dbglog) {
     char path[600];
     cfg_user_file(path, sizeof(path), "cgterm-debug.log");
-    dbglog = fopen(path, "a");
+    dbglog = cfg_private_append(path);
     if (!dbglog) return;
-    cfg_make_private(dbglog);   /* the byte trace includes typed passwords */
     fprintf(dbglog, "\n=== NEW SESSION ===\n");
   }
   va_start(ap, fmt);
@@ -54,8 +53,6 @@ static void dbg(const char *fmt, ...) {
 
 #define XFER_PATH_MAX 1024
 
-char xfer_tempdlname[XFER_PATH_MAX] = "";
-char xfer_tempulname[XFER_PATH_MAX] = "";
 char xfer_filename[256];
 
 FILE *xfer_sendfile, *xfer_recvfile;
@@ -96,7 +93,7 @@ void xfer_log_result(const char *direction, const char *name, long bytes, unsign
 
   if (!cfg_transferlog) return;
   cfg_user_file(path, sizeof(path), "cgterm-transfers.log");
-  if ((f = fopen(path, "a")) == NULL) return;
+  if ((f = cfg_private_append(path)) == NULL) return;
   fprintf(f, "%04d-%02d-%02d %02d:%02d:%02d  %-24s %-12s %-4s %-32s %8ld bytes %7.1f s %5.0f cps  %s\n",
           tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
           tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec,
@@ -165,7 +162,6 @@ int xfer_save_file(char *filename);
 void xfer_save_file_cb(char *filename);
 void xfer_check_kbd(void);
 static void xfer_fix_filename(char *filename);
-static int xfer_validate_filename(const char *filename);
 
 static void xfer_log_errno(const char *prefix, const char *path) {
   if (path && *path) {
@@ -180,107 +176,42 @@ static void xfer_cleanup_temp_download(void) {
     fclose(xfer_recvfile);
     xfer_recvfile = NULL;
   }
-  if (xfer_tempdlname[0]) {
-    remove(xfer_tempdlname);
-    xfer_tempdlname[0] = 0;
-  }
 }
 
-static int xfer_create_temp_download(void) {
+/* Keep the same handle from receipt through saving (including a retry or
+ * fallback folder). An upload extracted from an image is temporary too. */
+static FILE *transfer_stream(void) {
 #ifdef WINDOWS
-  char tempPath[MAX_PATH];
-  char tempFile[MAX_PATH];
-
-  if (GetTempPathA(MAX_PATH, tempPath) == 0) {
-    return 0;
-  }
-  if (GetTempFileNameA(tempPath, "cgt", 0, tempFile) == 0) {
-    return 0;
-  }
-
-  strncpy(xfer_tempdlname, tempFile, sizeof(xfer_tempdlname) - 1);
-  xfer_tempdlname[sizeof(xfer_tempdlname) - 1] = 0;
-  return 1;
+  char path[MAX_PATH], dir[MAX_PATH], id[VAULT_ID_LEN + 1];
+  DWORD n = GetTempPathA(sizeof dir, dir);
+  if (!n || n >= sizeof dir || !vault_new_id(id)) return NULL;
+  int len = snprintf(path, sizeof path, "%scgt-%s.tmp", dir, id);
+  if (len < 0 || len >= (int)sizeof path) return NULL;
+  int fd = _open(path, _O_RDWR | _O_CREAT | _O_EXCL | _O_BINARY | _O_TEMPORARY |
+                       _O_NOINHERIT, _S_IREAD | _S_IWRITE);
+  if (fd < 0) return NULL;
+  FILE *file = _fdopen(fd, "w+b");
+  if (!file) _close(fd);
+  return file;
 #else
-  int fd;
-  const char *tmpdir = getenv("TMPDIR");
-  if (!tmpdir || !tmpdir[0]) tmpdir = "/tmp";
-
-  snprintf(xfer_tempdlname, sizeof(xfer_tempdlname), "%s/cgterm-download-XXXXXX", tmpdir);
-  fd = mkstemp(xfer_tempdlname);
-  if (fd < 0) {
-    xfer_tempdlname[0] = 0;
-    return 0;
+  FILE *file = tmpfile();
+  if (file && (fchmod(fileno(file), 0600) || fcntl(fileno(file), F_SETFD, FD_CLOEXEC))) {
+    fclose(file);
+    return NULL;
   }
-  close(fd);
-  return 1;
+  return file;
 #endif
 }
 
 static int xfer_open_temp_download(void) {
-  /* a previous download that was never saved (prompt abandoned, write
-   * refused) would otherwise be orphaned when its name is overwritten */
   xfer_cleanup_temp_download();
-  if (!xfer_create_temp_download()) {
-    menu_draw_message("Couldn't create tempfile!");
-    menu_show();
-    gfx_vbl();
-    xfer_log_errno("Could not create tempfile", NULL);
-    return 0;
-  }
-
-  xfer_recvfile = fopen(xfer_tempdlname, "wb+");
-  if (xfer_recvfile == NULL) {
-    menu_draw_message("Couldn't open tempfile!");
-    menu_show();
-    gfx_vbl();
-    xfer_log_errno("Could not open tempfile", xfer_tempdlname);
-    xfer_cleanup_temp_download();
-    return 0;
-  }
-
-  return 1;
-}
-
-/* Create secure temporary file for uploads */
-static int xfer_create_temp_upload(void) {
-#ifdef WINDOWS
-  char tempPath[1024];
-  char tempFile[1088];
-
-  if (GetTempPath(sizeof(tempPath), tempPath) == 0) {
-    return 0;
-  }
-
-  if (GetTempFileName(tempPath, "cgup", 0, tempFile) == 0) {
-    return 0;
-  }
-
-  strncpy(xfer_tempulname, tempFile, sizeof(xfer_tempulname) - 1);
-  xfer_tempulname[sizeof(xfer_tempulname) - 1] = 0;
-  return 1;
-#else
-  int fd;
-  const char *tmpdir = getenv("TMPDIR");
-  if (!tmpdir || !tmpdir[0]) tmpdir = "/tmp";
-
-  snprintf(xfer_tempulname, sizeof(xfer_tempulname), "%s/cgterm-upload-XXXXXX", tmpdir);
-  fd = mkstemp(xfer_tempulname);
-  if (fd < 0) {
-    xfer_tempulname[0] = 0;
-    return 0;
-  }
-  close(fd);
-  return 1;
-#endif
-}
-
-/* Cleanup upload temporary file */
-static void xfer_cleanup_temp_upload(void) {
-  if (xfer_tempulname[0]) {
-    remove(xfer_tempulname);
-    xfer_tempulname[0] = 0;
-  }
+  xfer_recvfile = transfer_stream();
+  if (xfer_recvfile) return 1;
+  menu_draw_message("Couldn't create tempfile!");
+  menu_show();
+  gfx_vbl();
+  xfer_log_errno("Could not create tempfile", NULL);
+  return 0;
 }
 
 static int xfer_copy_file(FILE *from, FILE *to, int bytesleft) {
@@ -607,7 +538,6 @@ static int multipunter_recv(void) {
       return 0;
     }
 
-    snprintf(msg, sizeof(msg), "Multi Punter: %s (%d)", remote_name, filecount + 1);
     menu_draw_xfer_progress(remote_name, xfer_direction, xfer_protocol);
     menu_show();
     gfx_vbl();
@@ -622,7 +552,7 @@ static int multipunter_recv(void) {
       if (punter_batch_end_seen) {
         /* the board refused this file and ended the batch cleanly */
         char endmsg[96];
-        snprintf(endmsg, sizeof(endmsg), "Board refused '%s' - %d file%s received",
+        snprintf(endmsg, sizeof(endmsg), "Board refused '%.48s' - %d file%s received",
                  remote_name, filecount, filecount == 1 ? "" : "s");
         menu_draw_message(endmsg);
         menu_show();
@@ -639,8 +569,6 @@ static int multipunter_recv(void) {
       return filecount > 0;
     }
 
-    fclose(xfer_recvfile);
-    xfer_recvfile = NULL;
 
     multipunter_sanitize_filename(remote_name, local_name, sizeof(local_name), punter_last_filetype, filecount + failcount + 1);
     snprintf(xfer_filename, 256, "%s", local_name);
@@ -839,12 +767,12 @@ int xfer_save_data(unsigned char *data, int length) {
       continue;
     }
 
-    xfer_log_errno("xfer_save_data failed", xfer_tempdlname);
+    xfer_log_errno("xfer_save_data failed", NULL);
     return(0);
   }
 
   if (fflush(xfer_recvfile) != 0) {
-    xfer_log_errno("xfer_save_data flush failed", xfer_tempdlname);
+    xfer_log_errno("xfer_save_data flush failed", NULL);
     return(0);
   }
 
@@ -951,10 +879,6 @@ int xfer_recv(void) {
   dbg(" xfer_recv result: status=%d\n", status);
   xfer_last_elapsed_ms = timer_get_ticks() - xfer_starttime;
 
-  if (xfer_recvfile != NULL) {
-    fclose(xfer_recvfile);
-    xfer_recvfile = NULL;
-  }
 
   if (!status) {
     char failmsg[128];
@@ -997,10 +921,6 @@ int xfer_end_file(const char *remote_name) {
   int rc;
   unsigned int ms = timer_get_ticks() - xfer_file_start;
 
-  if (xfer_recvfile) {
-    fclose(xfer_recvfile);
-    xfer_recvfile = NULL;
-  }
   /* file type 0: a ZMODEM name is a host name already, don't append .prg */
   multipunter_sanitize_filename(remote_name ? remote_name : "", local_name, sizeof(local_name), 0, ++xfer_batch_files);
   snprintf(xfer_filename, 256, "%s", local_name);
@@ -1014,20 +934,16 @@ int xfer_end_file(const char *remote_name) {
 }
 
 void xfer_abort_file(void) {
-  if (xfer_recvfile) {
-    fclose(xfer_recvfile);
-    xfer_recvfile = NULL;
-  }
   xfer_log_result("recv", xfer_filename[0] ? xfer_filename : NULL, xfer_saved_bytes,
                   timer_get_ticks() - xfer_file_start, xfer_cancel ? "cancelled" : "FAILED");
   xfer_cleanup_temp_download();
 }
 
-/* Extract 'src' from the image into 'dest'. When exactraw is given it is the
+/* Extract a file into a private, rewindable stream. When exactraw is given it is the
  * entry's own 16-byte PETSCII name (from the directory listing) and is
  * matched byte-for-byte, so names with '*', '?' or graphics characters work
  * and any file type (PRG/SEQ/USR) is accepted. */
-int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *exactraw, char *dest) {
+static FILE *image_upload(char *imgname, const char *src, const unsigned char *exactraw) {
   DiskImage *di;
   ImageFile *imgfile = NULL;
   unsigned char rawname[16];
@@ -1036,11 +952,11 @@ int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *ex
   int l;
   int total = 0;
 
-  dbg("D64-EXTRACT: image='%s' file='%s' dest='%s'\n", imgname, src, dest);
+  dbg("D64-EXTRACT: image='%s' file='%s'\n", imgname, src);
 
   if ((di = di_load_image(imgname)) == NULL) {
     dbg("D64-EXTRACT: FAILED to load image '%s'\n", imgname);
-    return(0);
+    return NULL;
   }
 
   if (exactraw) {
@@ -1055,15 +971,15 @@ int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *ex
         (imgfile = di_open(di, rawname, T_USR, "rb")) == NULL) {
       dbg("D64-EXTRACT: FAILED to open '%s' in image\n", src);
       di_free_image(di);
-      return(0);
+      return NULL;
     }
   }
 
-  if ((outh = fopen(dest, "wb")) == NULL) {
-    dbg("D64-EXTRACT: FAILED to create temp file '%s'\n", dest);
+  if (!(outh = transfer_stream())) {
+    dbg("D64-EXTRACT: FAILED to create temp file\n");
     di_close(imgfile);
     di_free_image(di);
-    return(0);   /* callers test truthiness; -1 would read as success */
+    return NULL;   /* callers test truthiness; -1 would read as success */
   }
 
   while ((l = (int)di_read(imgfile, buffer, 4096))) {
@@ -1072,7 +988,7 @@ int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *ex
       di_close(imgfile);
       di_free_image(di);
       fclose(outh);
-      return(0);
+      return NULL;
     }
     total += l;
   }
@@ -1083,13 +999,14 @@ int xfer_copy_from_image(char *imgname, const char *src, const unsigned char *ex
     int badchain = (di->status == 66);
     di_close(imgfile);
     di_free_image(di);
-    if (fclose(outh) != 0 || badchain) {
+    if (fflush(outh) || fseek(outh, 0, SEEK_SET) || badchain) {
+      fclose(outh);
       dbg("D64-EXTRACT: %s after %d bytes\n", badchain ? "bad block chain" : "write error", total);
-      return(0);
+      return NULL;
     }
   }
   dbg("D64-EXTRACT: OK, extracted %d bytes\n", total);
-  return(1);
+  return outh;
 }
 
 /* CBM directory type of the file being uploaded when it comes from a disk
@@ -1155,7 +1072,6 @@ static int punter_filetype_from_name(const char *name) {
 
 int xfer_send(const char *filename, const unsigned char *rawname) {
   char name[1088];
-  int deletetmp = 0;
   int ok = 0;
 
   xfer_cancel = 0;
@@ -1168,12 +1084,7 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
   gfx_vbl();
 
   if (path_is_disk_image(cfg_xferdir)) {
-    /* Create secure temporary file for upload */
-    if (xfer_create_temp_upload() && xfer_copy_from_image(cfg_xferdir, filename, rawname, xfer_tempulname)) {
-      snprintf(name, sizeof(name), "%s", xfer_tempulname);
-      deletetmp = 1;
-    } else {
-      xfer_cleanup_temp_upload();   /* mkstemp may already have created it */
+    if (!(xfer_sendfile = image_upload(cfg_xferdir, filename, rawname))) {
       menu_draw_message("Couldn't open file!");
       menu_show();
       printf("Attempt to open file (%s) failed in xfer_send()\n", filename);
@@ -1188,12 +1099,12 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
       '/',
 #endif
       filename);
+    xfer_sendfile = fopen(name, "rb");
   }
 
-  if ((xfer_sendfile = fopen(name, "rb"))) {
+  if (xfer_sendfile) {
     if (fseek(xfer_sendfile, 0, SEEK_END)) {
       fclose(xfer_sendfile);
-      if (deletetmp) xfer_cleanup_temp_upload();
       menu_draw_message("Couldn't read file size!");
       menu_show();
       gfx_vbl();
@@ -1242,15 +1153,11 @@ int xfer_send(const char *filename, const unsigned char *rawname) {
     gfx_vbl();
   }
 
-  if (deletetmp) {
-    xfer_cleanup_temp_upload();
-  }
   return ok;
 }
 
 /* Returns 1 when the file is in the image and the temp file is gone. */
 int xfer_save_file_in_dir(char *filename);
-static int xfer_validate_filename(const char *filename);
 
 /* A finished download must not be lost because the place it was meant for
  * cannot take it (image full, image unwritable, folder gone). It is saved
@@ -1359,11 +1266,11 @@ int xfer_save_file_in_image(char *filename) {
     }
   }
 
-  if ((from = fopen(xfer_tempdlname, "rb")) == NULL) {
+  if (!(from = xfer_recvfile) || fseek(from, 0, SEEK_SET)) {
     di_free_image(di);
     menu_draw_message("Couldn't open temp file!");
     menu_show();
-    xfer_log_errno("Could not open temp file", xfer_tempdlname);
+    xfer_log_errno("Could not open temp file", NULL);
     gfx_vbl();
     return 0;
   }
@@ -1377,7 +1284,7 @@ int xfer_save_file_in_image(char *filename) {
     int n;
     for (n = 2; n <= 9 && to == NULL && di->status == 63; n++) {
       char alt[20];
-      snprintf(alt, sizeof(alt), "%.14s.%d", cleanname, n);
+      snprintf(alt, sizeof(alt), "%.14s.%c", cleanname, '0' + n);
       di_rawname_from_name(rawname, alt);
       to = di_open(di, rawname, ftype, "wb");
       if (to != NULL) snprintf(cleanname, sizeof(cleanname), "%s", alt);
@@ -1385,7 +1292,6 @@ int xfer_save_file_in_image(char *filename) {
   }
   if (to == NULL) {
     int st = di->status;
-    fclose(from);
     di_free_image(di);
     if (st == 63 && !xfer_batch_mode) {
       /* ask again instead of losing the download */
@@ -1418,7 +1324,6 @@ int xfer_save_file_in_image(char *filename) {
     bytesleft -= l;
   }
 
-  fclose(from);
   if (di_close(to) != 0) {
     /* the last block could not be allocated: the entry was rolled back */
     di_free_image(di);
@@ -1438,8 +1343,7 @@ int xfer_save_file_in_image(char *filename) {
     xfer_log_errno("Could not write disk image", cfg_dldir);
     return 0;
   }
-  remove(xfer_tempdlname);
-  xfer_tempdlname[0] = 0;
+  xfer_cleanup_temp_download();
 
   dbg("D64-SAVE: SUCCESS - saved '%s' (%d bytes) into '%s'\n", cleanname, xfer_saved_bytes, cfg_dldir);
   {
@@ -1454,7 +1358,6 @@ int xfer_save_file_in_image(char *filename) {
  done:
   menu_show();
   gfx_vbl();
-  fclose(from);
   di_close(to);   /* rolls back the incomplete entry and its blocks */
   di_free_image(di);
   if (full && (ok = xfer_save_fallback(filename, 0, "Disk image full")) != 0) return ok;
@@ -1486,8 +1389,25 @@ static int xfer_ensure_dldir(void) {
   return 0;
 }
 
-/* Validate filename to prevent path traversal attacks */
-static int xfer_validate_filename(const char *filename) {
+/* Reserve a fresh output for downloads and disk image extraction. */
+FILE *xfer_create_output(const char *path) {
+#ifdef WINDOWS
+  int fd = _open(path, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY | _O_NOINHERIT,
+                 _S_IREAD | _S_IWRITE);
+  if (fd < 0) return NULL;
+  FILE *out = _fdopen(fd, "wb");
+  if (!out) _close(fd);
+#else
+  int fd = open(path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0600);
+  if (fd < 0) return NULL;
+  FILE *out = fdopen(fd, "wb");
+  if (!out) close(fd);
+#endif
+  if (!out) { remove(path); errno = EIO; }
+  return out;
+}
+
+int xfer_validate_filename(const char *filename) {
   const char *p;
 
   if (!filename || strlen(filename) == 0 || strlen(filename) > 255) {
@@ -1553,7 +1473,7 @@ static int xfer_validate_filename(const char *filename) {
 
 /* Returns 1 saved, 0 failed, -1 when the user has been re-prompted. */
 int xfer_save_file_in_dir(char *filename) {
-  FILE *from, *to;
+  FILE *from, *to = NULL;
   char msgbuf[4096];
   char name[1088];
   char safe_filename[256];
@@ -1594,74 +1514,33 @@ int xfer_save_file_in_dir(char *filename) {
     safe_filename[0] = '_';
   }
 
-  if ((from = fopen(xfer_tempdlname, "rb")) == NULL) {
+  if (!(from = xfer_recvfile) || fseek(from, 0, SEEK_SET)) {
     menu_draw_message("Couldn't open temp file!");
     menu_show();
-    xfer_log_errno("Could not open temp file", xfer_tempdlname);
+    xfer_log_errno("Could not open temp file", NULL);
     gfx_vbl();
     return 0;
   }
 
-  snprintf(name, sizeof(name), "%s%c%s", cfg_dldir,
+  /* Reserve the name in one step. Never read or truncate an existing
+   * destination. Insert the number before the extension. */
+  const char *ext = strrchr(safe_filename, '.');
+  if (!ext) ext = safe_filename + strlen(safe_filename);
+  for (int suffix = 0; suffix < 1000; suffix++) {
+    char number[16] = "";
+    if (suffix) snprintf(number, sizeof number, ".%d", suffix);
 #ifdef WINDOWS
-    '\\',
+    const char sep = '\\';
 #else
-    '/',
+    const char sep = '/';
 #endif
-    safe_filename);
-
-  /* Refuse to overwrite an existing file — append .1, .2, ... until free. */
-  {
-    FILE *probe = fopen(name, "rb");
-    if (probe != NULL) {
-      char altname[1100];
-      int suffix;
-      fclose(probe);
-      /* number goes before the extension ("GAME.1.PRG"), so the type and
-       * a disk image stay recognisable */
-      char *ext = strrchr(safe_filename, '.');
-      int stemlen = (int)strlen(name) - (ext && ext != safe_filename ? (int)strlen(ext) : 0);
-      for (suffix = 1; suffix < 1000; suffix++) {
-        snprintf(altname, sizeof(altname), "%.*s.%d%s", stemlen, name, suffix,
-                 (ext && ext != safe_filename) ? ext : "");
-        probe = fopen(altname, "rb");
-        if (probe == NULL) {
-          snprintf(name, sizeof(name), "%.*s", (int)sizeof(name) - 1, altname);
-          break;
-        }
-        fclose(probe);
-      }
-      if (suffix >= 1000) {
-        fclose(from);
-        menu_draw_message("File exists, too many duplicates!");
-        menu_show();
-        gfx_vbl();
-        return 0;
-      }
-    }
+    snprintf(name, sizeof name, "%s%c%.*s%s%s", cfg_dldir, sep,
+             (int)(ext - safe_filename), safe_filename, number, ext);
+    to = xfer_create_output(name);
+    if (to || errno != EEXIST) break;
   }
-
-#ifdef WINDOWS
-  {
-    /* exclusive create, as on POSIX: never overwrite a file that appeared
-     * between the probe above and this open */
-    int fd = _open(name, _O_WRONLY | _O_CREAT | _O_EXCL | _O_BINARY, _S_IREAD | _S_IWRITE);
-    to = (fd >= 0) ? _fdopen(fd, "wb") : NULL;
-    if (fd >= 0 && to == NULL) _close(fd);
-  }
-#else
-  /* Exclusive create, no symlink following: the probe above and this open
-   * are not atomic, so without O_EXCL a file or symlink planted in between
-   * would be overwritten or written through. */
-  {
-    int fd = open(name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW, 0644);
-    to = (fd >= 0) ? fdopen(fd, "wb") : NULL;
-    if (fd >= 0 && to == NULL) close(fd);
-  }
-#endif
   if (to == NULL) {
     int rc;
-    fclose(from);
     xfer_log_errno("Could not open destination file", name);
     if ((rc = xfer_save_fallback(filename, 1, "Couldn't write to download folder")) != 0) return rc;
     menu_draw_message("Couldn't write file!");
@@ -1679,15 +1558,12 @@ int xfer_save_file_in_dir(char *filename) {
       menu_draw_message("Write error!");
       menu_show();
       gfx_vbl();
-      fclose(from);
       remove(name);   /* don't leave a truncated file behind */
       return 0;
     }
   }
 
-  fclose(from);
-  remove(xfer_tempdlname);
-  xfer_tempdlname[0] = 0;
+  xfer_cleanup_temp_download();
 
   {
     char sum[96];
@@ -1769,9 +1645,6 @@ int xfer_save_file(char *filename) {
 
 
 void xfer_discard_download(void) {
-  if (xfer_tempdlname[0]) {
-    printf("Download discarded: %s\n", xfer_tempdlname);
-  }
   xfer_cleanup_temp_download();
   menu_draw_message_timed("Download discarded", 3000);
 }
@@ -1784,7 +1657,6 @@ void xfer_send_multipunter(FileSelector *fs) {
   int filecount = 0;
   int total_tagged = fs->numtagged;
   char *p;
-  int deletetmp;
 
   xfer_cancel = 0;
   xfer_confirm_pending = 0;
@@ -1808,7 +1680,6 @@ void xfer_send_multipunter(FileSelector *fs) {
     }
 
     /* Determine if we're sending from a disk image or filesystem */
-    deletetmp = 0;
     from_image = path_is_disk_image(cfg_xferdir);
     (void)p;
 
@@ -1824,12 +1695,7 @@ void xfer_send_multipunter(FileSelector *fs) {
     dbg("MP-SEND: cfg_xferdir='%s'\n", cfg_xferdir);
     if (from_image) {
       dbg("MP-SEND: extracting '%s' from image '%s'\n", de->name, cfg_xferdir);
-      /* Create secure temporary file for upload */
-      if (xfer_create_temp_upload() && xfer_copy_from_image(cfg_xferdir, de->name, de->rawname, xfer_tempulname)) {
-        snprintf(name, sizeof(name), "%s", xfer_tempulname);
-        deletetmp = 1;
-      } else {
-        xfer_cleanup_temp_upload();
+      if (!(xfer_sendfile = image_upload(cfg_xferdir, de->name, de->rawname))) {
         snprintf(msg, sizeof(msg), "Couldn't open %s", de->name);
         menu_draw_message(msg);
         menu_show();
@@ -1845,16 +1711,15 @@ void xfer_send_multipunter(FileSelector *fs) {
         '/',
 #endif
         de->name);
+      xfer_sendfile = fopen(name, "rb");
     }
 
-    dbg(" MP-SEND: opening file '%s'\n", name);
-    if ((xfer_sendfile = fopen(name, "rb"))) {
+    if (xfer_sendfile) {
       int send_result;
 
       if (fseek(xfer_sendfile, 0, SEEK_END)) {
         dbg(" MP-SEND: fseek failed!\n");
         fclose(xfer_sendfile);
-        if (deletetmp) xfer_cleanup_temp_upload();
         de = de->next;
         continue;
       }
@@ -1942,9 +1807,6 @@ void xfer_send_multipunter(FileSelector *fs) {
       gfx_vbl();
     }
 
-    if (deletetmp) {
-      xfer_cleanup_temp_upload();
-    }
 
     if (aborted) {
       break;
@@ -2009,17 +1871,12 @@ void xfer_send_zmodem(FileSelector *fs) {
   }
 
   for (de = fs->dir->firstentry; de && !xfer_cancel && ok; de = de->next) {
-    int deletetmp = 0;
     unsigned int t0;
 
     if (!de->tagged || !de->name || de->type == T_DIR) continue;
 
     if (from_image) {
-      if (xfer_create_temp_upload() && xfer_copy_from_image(cfg_xferdir, de->name, de->rawname, xfer_tempulname)) {
-        snprintf(name, sizeof(name), "%s", xfer_tempulname);
-        deletetmp = 1;
-      } else {
-        xfer_cleanup_temp_upload();
+      if (!(xfer_sendfile = image_upload(cfg_xferdir, de->name, de->rawname))) {
         snprintf(msg, sizeof(msg), "Couldn't open %s", de->name);
         menu_draw_message(msg);
         menu_show();
@@ -2034,10 +1891,10 @@ void xfer_send_zmodem(FileSelector *fs) {
         '/',
 #endif
         de->name);
+      xfer_sendfile = fopen(name, "rb");
     }
 
-    if ((xfer_sendfile = fopen(name, "rb")) == NULL) {
-      if (deletetmp) xfer_cleanup_temp_upload();
+    if (!xfer_sendfile) {
       continue;
     }
     fseek(xfer_sendfile, 0, SEEK_END);
@@ -2065,7 +1922,6 @@ void xfer_send_zmodem(FileSelector *fs) {
       /* r == 2: the receiver skipped it (already has the file): not an
        * error, but not "sent" either */
     }
-    if (deletetmp) xfer_cleanup_temp_upload();
   }
 
   if (ok) {

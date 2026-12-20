@@ -1,3 +1,21 @@
+# CGTerm Signal 3.1.0-beta.1
+
+[Download the beta](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
+
+Explore C64, Amiga, Atari and DOS bulletin boards in one desktop client. Save the welcome screen as a bookmark thumbnail, switch between four active sessions, browse disk images or listen to scene radio. Press **?** in Boards for shortcuts. Click the logo to read CGTERM.NFO.
+
+The beta uses a separate Signal profile. Start **CGTerm Signal** on macOS, **cgterm-signal.exe** on Windows or **cgterm-signal** on Linux. For a development build, install the [build dependencies](docs/SIGNAL.md), run `make`, then run `./bin/cgterm-signal`.
+
+Check the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) for system requirements and signing details. The public Atari profiles use compatible glyphs. Plain TCP sends credentials in clear text. Use direct TLS where the board supports it. Review screenshots before saving or sharing.
+
+![CGTerm Signal with pixel-art computer previews and interactive floppy favorites](docs/signal-floppies.png)
+
+The original project documentation follows. Its release links and profile paths refer
+to classic CGTerm. In this copy, `bin/cgterm` still starts classic CGTerm. The older
+Workspace and Orbit development launchers open Signal.
+
+---
+
 # CGTerm 3.0 :: Scene Edition
 
 Modern port of MagerValp's legendary C64 BBS terminal, released by [Genesis Project](https://csdb.dk/group/?id=8) in 2026. Same soul, modern systems.
@@ -39,7 +57,7 @@ CGTerm 3.0 is a major overhaul: the codebase is cleaned, the foundation is lifte
 - Session capture to file, toggled at any time
 - Copy screen text to the clipboard; paste paced to baud with UTF-8 transliteration
 - Macro record and playback including RETURN, cursor and function keys
-- Per-bookmark auto-login scripts (`login=w:Handle;s:name;cr;...`)
+- Per-board auto-login via the OS keyring, with an advanced script editor
 
 **Networking and UX**
 - IPv4 and IPv6 with multi-address fallback, non-blocking connect, ESC to cancel
@@ -78,7 +96,7 @@ Open the `.app` bundle. First launch may require right-click → Open, or on mac
 ### Linux
 
 ```bash
-sudo apt install libsdl1.2-dev libopenmpt-dev
+sudo apt install libsdl1.2-dev libopenmpt-dev libcurl4-openssl-dev libsecret-1-dev ca-certificates pkg-config
 make && sudo make install
 ```
 
@@ -88,7 +106,7 @@ Unzip the portable archive and run `cgterm.exe`. Settings, bookmarks, notes and 
 
 ## Build from source
 
-Requirements: SDL 1.2 (sdl12-compat is fine), libopenmpt, GCC or Clang, GNU make.
+Requirements: SDL 1.2 (sdl12-compat is fine), libopenmpt, libcurl, GCC or Clang and GNU make. Linux also needs libsecret and pkg-config.
 
 ```bash
 git clone https://github.com/unbreached/CGTerm-3.0.git
@@ -106,7 +124,7 @@ Full guide in [INSTALL](INSTALL). Changelog in [CHANGELOG.md](CHANGELOG.md). Rai
 |-----------------|---------|------|
 | `~/.cgtermrc` | `%APPDATA%\CGTerm\cgterm.cfg` | settings |
 | `~/.cgterm-bookmarks` | `%APPDATA%\CGTerm\cgterm-bookmarks.cfg` | bookmarks |
-| `~/.cgterm-notes` | `%APPDATA%\CGTerm\cgterm-notes.cfg` | notes and login scripts |
+| `~/.cgterm-notes` | `%APPDATA%\CGTerm\cgterm-notes.cfg` | notes and references to OS credentials |
 | `~/.cgterm-history` | `%APPDATA%\CGTerm\cgterm-history.log` | connection history |
 | `~/.cgterm-transfers.log` | `%APPDATA%\CGTerm\cgterm-transfers.log` | transfer log |
 

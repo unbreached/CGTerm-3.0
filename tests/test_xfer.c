@@ -18,7 +18,7 @@ int cfg_transferlog = 0;
 char cfg_connect_name[128] = "";
 char *cfg_host = NULL;
 void cfg_user_file(char *out, size_t sz, const char *name) { snprintf(out, sz, "/tmp/%s", name); }
-void cfg_make_private(FILE *f) { (void)f; }
+FILE *cfg_private_append(const char *p) { (void)p; return NULL; }
 char cfg_dldir[256] = "/tmp";
 char cfg_xferdir[256] = "/tmp";
 char *cfg_homedir = NULL;
@@ -88,8 +88,9 @@ static void xs_peer(unsigned char c) {
   }
 }
 static int tempfile_matches(const unsigned char *data, int len) {
-  extern char xfer_tempdlname[]; FILE *f = fopen(xfer_tempdlname, "rb"); unsigned char buf[8192]; int n;
-  if (!f) return 0; n = (int)fread(buf, 1, sizeof buf, f); fclose(f);
+  extern FILE *xfer_recvfile; FILE *f = xfer_recvfile; unsigned char buf[8192]; int n;
+  if (!f || fseek(f, 0, SEEK_SET)) return 0;
+  n = (int)fread(buf, 1, sizeof buf, f);
   return n == len && memcmp(buf, data, len) == 0;
 }
 static void run_xmodem_recv(const char *label, int usecrc, int ignoreC, int corrupt, int dup, int lead_garbage) {
@@ -512,7 +513,7 @@ int main(int argc, char **argv) { (void)argc; (void)argv;
     snprintf(name, sizeof name, "GAME.PRG");
     rc = xfer_save_file(name);
     snprintf(path, sizeof path, "%s/GAME.PRG", base);
-    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "saved under its name");
+    CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299 && !(st.st_mode & 077), "saved privately under its name");
     run_xmodem_recv("receive the same name again", 1, 0, 0, 0, 0);
     snprintf(name, sizeof name, "GAME.PRG");
     rc = xfer_save_file(name);
@@ -557,6 +558,14 @@ int main(int argc, char **argv) { (void)argc; (void)argv;
     if (f) { di_write(f, big, 300); di_close(f); }
     if (di) di_free_image(di);
     snprintf(cfg_dldir, 256, "%s", img);
+    snprintf(cfg_xferdir, 256, "%s", img);
+    peer_reset(); xr_state = 0; xr_expect = 1; xr_got_eot = 0; xr_datalen = 0;
+    peer_on_byte = xr_peer; feedb('C');
+    xfer_protocol = PROT_XMODEMCRC; xfer_direction = DIR_SEND;
+    rc = xfer_send("FILLER", raw);
+    CHECK(rc == 1 && xr_got_eot && xr_datalen == 384 && memcmp(xr_data, big, 300) == 0,
+          "private stream sends the selected D64 entry");
+    snprintf(cfg_xferdir, 256, "/tmp");
     run_xmodem_recv("receive a name the image already has", 1, 0, 0, 0, 0);
     snprintf(name, sizeof name, "FILLER");
     rc = xfer_save_file(name);

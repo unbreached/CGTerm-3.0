@@ -43,10 +43,6 @@ static int rect_h = 0;
 static unsigned char rect_0400[2000];
 static unsigned char rect_d800[2000];
 
-typedef enum selmode {
-  SEL_DIR,
-  SEL_FILE
-} SelectMode;
 FileSelector *fsel;
 void (*select_done_call)(FileSelector *);
 Focus select_focus;
@@ -57,7 +53,7 @@ void kbd_select_dir(void (*donecall)(FileSelector *), Focus focus) {
   select_done_call = donecall;
   select_focus = focus;
   select_mode = SEL_DIR;
-  fsel = fs_new("Select disk image", cfg_xferdir);
+  fsel = fs_new("Select disk image", cfg_xferdir, 1);
   if (fsel) {
     fs_draw(fsel);
     menu_show();

@@ -20,6 +20,7 @@ extern unsigned char screencode[];
 extern unsigned char rvson;
 
 
+void kernal_select_tab(int slot, int fresh);
 int kernal_init(void);
 void ffd2(unsigned char a);
 void print(const char *s);

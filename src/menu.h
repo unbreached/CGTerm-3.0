@@ -5,6 +5,16 @@ struct menu {
 };
 
 
+/* Optional native-resolution drawing for the terminal's shared dialogs. */
+enum MenuPage { PAGE_LEGACY, PAGE_BROWSER, PAGE_INPUT, PAGE_TRANSFER, PAGE_PROGRESS, PAGE_MESSAGE };
+typedef void (*MenuPainter)(enum MenuPage page, const char *title, const char *text, int a, int b);
+extern MenuPainter menu_painter;
+typedef struct {
+  int sending, seq, bytes_per_sec, count;
+  unsigned char data[256];
+} TransferView;
+extern TransferView menu_transfer;
+void menu_page(enum MenuPage page, const char *title, const char *text, int a, int b);
 extern SDL_bool menu_visible;
 extern SDL_bool menu_dirty;
 extern SDL_Surface *menu_surface;
@@ -28,6 +38,7 @@ const char *menu_xfer_last_message(void);
 void menu_update_xfer_block_progress(const char *status, const char *protocol, int current_blocks, int total_blocks);
 void menu_draw_rectangle(void);
 void menu_draw_splash_frame(int frame, const char *dlpath, const char *ulpath);
+int menu_confirm(const char *message);
 void menu_draw_message(const char *message);
 void menu_xfer_feed_byte(unsigned char b);
 void menu_xfer_set_seq_preview(int enabled);
@@ -42,6 +53,8 @@ int menu_select_disk_format(void);
 void menu_show_bookmark_info(const char *alias, const char *host, int port);
 int menu_select_splash_font(void);
 int menu_select_menu_font(void);
+const char *menu_body_name(void);
+void menu_step_font(int intro,int delta);
 const char *menu_get_splash_font_name(int idx);
 void menu_keyboard_test(void);
 int menu_set_paths(void);

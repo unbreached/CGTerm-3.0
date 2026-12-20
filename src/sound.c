@@ -2,6 +2,7 @@
 #include <string.h>
 #include <SDL.h>
 #include "sound.h"
+#include "radio.h"
 
 
 typedef struct snd {
@@ -12,7 +13,7 @@ typedef struct snd {
 
 #define MAXSAMPLES 10
 
-int sound_bell;
+int sound_bell = -1;
 
 int sound_initok = 0;
 SDL_AudioSpec sound_audiospec;
@@ -39,6 +40,7 @@ void fillbuffer(void *userdata, Uint8 *stream, int len) {
     } else {
       memset(stream, sound_audiospec.silence, len);
     }
+    radio_mix(NULL, stream, len);
   }
 }
 
@@ -187,13 +189,14 @@ void sound_start_sample(int sample) {
     return;   /* guard sound_buffer[]/sound_length[] indexing */
   }
   if (sound_initok) {
-    if (sound_buffer[sample] && !sound_control.playing) {
-      SDL_LockAudio();
+    SDL_LockAudio();
+    /* A short bell must not suppress the entire dial sequence. */
+    if (sound_buffer[sample] && (!sound_control.playing || sample != sound_bell)) {
       sound_control.current_sample = sample;
       sound_control.current_position = 0;
       sound_control.playing = SDL_TRUE;
-      SDL_UnlockAudio();
     }
+    SDL_UnlockAudio();
   }
 }
 
@@ -246,5 +249,10 @@ void sound_free_buffer(int sample) {
 
 
 int sound_is_playing(void) {
-  return sound_control.playing;
+  int playing;
+  if (!sound_initok) return 0;
+  SDL_LockAudio();
+  playing = sound_control.playing;
+  SDL_UnlockAudio();
+  return playing;
 }

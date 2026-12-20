@@ -13,6 +13,9 @@
 #include "net.h"
 
 
+static int (*event_hook)(SDL_Event *);
+void kbd_set_event_hook(int (*handler)(SDL_Event *)) { event_hook = handler; }
+
 int focus_count = 0;
 Focus focus_focus[10];
 void (*focus_handler[10])(SDL_keysym *);
@@ -215,13 +218,7 @@ static void apply_mapping(int value, unsigned char unshifted, unsigned char shif
   keytable[value][3] = control;
 }
 
-/* Reload keyboard layout from file without reinitializing SDL/UI */
-int kbd_reload(char *keyboardcfg) {
-  char linebuf[256];
-  int value, unshifted, shifted, cbm, control;
-  char keyname[64];
-  const SymbolicKeyMap *map;
-  FILE *in;
+static void default_profile(void) {
   int i;
 
   memset(keytable, 0, sizeof(keytable));
@@ -232,6 +229,16 @@ int kbd_reload(char *keyboardcfg) {
                   (unsigned char)DefaultKybdMapping[i][3],
                   (unsigned char)DefaultKybdMapping[i][4]);
   }
+}
+
+/* Reload keyboard layout from file without reinitializing SDL/UI */
+static int load_profile(char *keyboardcfg) {
+  char linebuf[256];
+  int value, unshifted, shifted, cbm, control;
+  char keyname[64];
+  const SymbolicKeyMap *map;
+  FILE *in;
+  default_profile();
 
   if ((in = fopen(keyboardcfg, "r")) == NULL) {
     printf("Couldn't open %s\n", keyboardcfg);
@@ -243,17 +250,23 @@ int kbd_reload(char *keyboardcfg) {
       fclose(in);
       return 1;
     }
-    if (linebuf[0] == '#' || linebuf[0] == '\n' || linebuf[0] == '\r') {
+    if (linebuf[strspn(linebuf, " \t")] == '#' || linebuf[0] == '\n' || linebuf[0] == '\r') {
       continue;
     }
     if (sscanf(linebuf, "%d %d %d %d %d", &value, &unshifted, &shifted, &cbm, &control) == 5) {
+      if ((unsigned)value >= SDLK_LAST || (unsigned)(unshifted|shifted|cbm|control)>255) {
+        fclose(in);
+        return 1;
+      }
       apply_mapping(value, (unsigned char)unshifted, (unsigned char)shifted,
                     (unsigned char)cbm, (unsigned char)control);
     } else if (sscanf(linebuf, "%63s %d", keyname, &value) == 2) {
       map = find_symbolic_key(keyname);
-      if (map != NULL) {
-        apply_mapping(value, map->unshifted, map->shifted, map->cbm, map->control);
-      }
+      if (!map || value < 0 || value >= SDLK_LAST) { fclose(in); return 1; }
+      apply_mapping(value, map->unshifted, map->shifted, map->cbm, map->control);
+    } else if (strspn(linebuf, " \t\r\n") != strlen(linebuf)) {
+      fclose(in);
+      return 1;
     }
   }
   if (ferror(in)) {
@@ -265,70 +278,27 @@ int kbd_reload(char *keyboardcfg) {
 }
 
 
+int kbd_reload(char *keyboardcfg) {
+  unsigned char previous[sizeof(keytable)];
+  memcpy(previous, keytable, sizeof(keytable));
+  if (!load_profile(keyboardcfg)) return 0;
+  memcpy(keytable, previous, sizeof(keytable));
+  return 1;
+}
+
 int kbd_init(char *keyboardcfg) {
-  char linebuf[256];
-  int line = 0, value, unshifted, shifted, cbm, control;
-  char keyname[64];
-  const SymbolicKeyMap *map;
-  FILE *in;
-  int i;
-
   SDL_EnableUNICODE(1);
-
   kbd_focus = FOCUS_TERM;
-
-  memset(keytable, 0, sizeof(keytable));
-
-  for (i = 0; i < (int)(sizeof(DefaultKybdMapping) / sizeof(DefaultKybdMapping[0])); ++i) {
-    apply_mapping(DefaultKybdMapping[i][0],
-                  (unsigned char)DefaultKybdMapping[i][1],
-                  (unsigned char)DefaultKybdMapping[i][2],
-                  (unsigned char)DefaultKybdMapping[i][3],
-                  (unsigned char)DefaultKybdMapping[i][4]);
-  }
-
-  if ((in = fopen(keyboardcfg, "r")) == NULL) {
-    printf("Couldn't open %s\n", keyboardcfg);
-  } else {
-    while (fgets(linebuf, sizeof(linebuf), in) != NULL) {
-      if (strlen(linebuf) >= sizeof(linebuf) - 1) {
-        printf("line %d too long in file: %s\n", line, keyboardcfg);
-        fclose(in);
-        return(1);
-      }
-
-      if (linebuf[0] == '#' || linebuf[0] == '\n' || linebuf[0] == '\r') {
-        ++line;
-        continue;
-      }
-
-      if (sscanf(linebuf, "%d %d %d %d %d", &value, &unshifted, &shifted, &cbm, &control) == 5) {
-        apply_mapping(value, (unsigned char)unshifted, (unsigned char)shifted,
-                      (unsigned char)cbm, (unsigned char)control);
-      } else if (sscanf(linebuf, "%63s %d", keyname, &value) == 2) {
-        map = find_symbolic_key(keyname);
-        if (map != NULL) {
-          apply_mapping(value, map->unshifted, map->shifted, map->cbm, map->control);
-        } else {
-          printf("Unknown key: %s in %s on line %d\n", keyname, keyboardcfg, line);
-        }
-      } else {
-        printf("Syntax error in %s on line %d\n", keyboardcfg, line);
-      }
-
-      ++line;
-    }
-
-    if (ferror(in)) {
-      printf("read error\n");
-      fclose(in);
-      return(1);
-    }
-
-    fclose(in);
+  if (load_profile(keyboardcfg)) {
+    /* A broken personal layout should never lock the user out of Settings. */
+    static char fallback[1024];
+    path_build_asset(fallback, sizeof(fallback), "default.kbd");
+    if (load_profile(fallback)) default_profile();
+    cfg_keyboard = fallback;
+    cfg_warnings++;
   }
   ui_init();
-  return(0);
+  return 0;
 }
 
 void kbd_add_focus(Focus focus, void (*handler)(SDL_keysym *)) {
@@ -338,18 +308,17 @@ void kbd_add_focus(Focus focus, void (*handler)(SDL_keysym *)) {
 }
 
 
-void kbd_loadseq(char *filename) {// Opens SEQ but doesn't seem to do anything more then open a handle to it.
-  if (!seqfile_open) {
-    if ((seqfile = fopen(filename, "rb"))) {
-      seqfile_open = SDL_TRUE;
-    } else {
-      printf("opening %s failed\n", filename);
-    }
-  } else {
-    puts("file is already open");
-  }
+void kbd_loadseq_stream(FILE *stream) {
+  kbd_loadseq_abort();
+  seqfile = stream;
+  seqfile_open = stream ? SDL_TRUE : SDL_FALSE;
 }
 
+void kbd_loadseq(char *filename) {
+  FILE *in = fopen(filename, "rb");
+  if (in) kbd_loadseq_stream(in);
+  else printf("opening %s failed\n", filename);
+}
 
 void kbd_loadseq_abort(void) {
   if (seqfile_open) {
@@ -394,15 +363,156 @@ unsigned char translatekey(SDL_keysym *keysym, unsigned char *shift, unsigned ch
     }
 }
 
+/* Pure translation shared with Signal's local, non-transmitting tester. */
+unsigned char kbd_petscii(const SDL_keysym *sym) {
+  unsigned char key;
+  if ((unsigned)sym->sym >= SDLK_LAST) return 0;
+  /* PETSCII mode: Unicode-first input.
+   * ALT = Commodore key, CTRL = C64 Ctrl key.
+   * Regular typing uses SDL unicode → PETSCII conversion.
+   * Modifier combos fall through to keytable lookup. */
+  unsigned char shift = (sym->mod & (KMOD_SHIFT | KMOD_CAPS)) ? 1 : 0;
+  unsigned char ctrl = (sym->mod & KMOD_CTRL) ? 1 : 0;
+  unsigned char cbm = (sym->mod & KMOD_ALT) ? 1 : 0;
+  /* Caps Lock is for letters only. Counted as Shift it
+   * turned RETURN into shift-RETURN, HOME into CLR (wiping
+   * the screen) and F1 into F2. */
+  unsigned char sshift = (sym->mod & KMOD_SHIFT) ? 1 : 0;
+  /* Right Alt is AltGr on Swedish, German and most other
+   * non-US layouts: AltGr+2 is '@', AltGr+8 is '['. Treated
+   * as the Commodore key it sent colour codes instead. If
+   * AltGr produced an ASCII character of its own, type it. */
+  if ((sym->mod & (KMOD_RALT | KMOD_MODE)) && !(sym->mod & KMOD_LALT) &&
+      sym->unicode >= 32 && sym->unicode < 127 &&
+      sym->unicode != (Uint16)sym->sym) {
+      cbm = ctrl = 0;   /* Windows may report AltGr as Ctrl+Right Alt. */
+  }
+
+  /* Fixed C64 keys also work in the offline keyboard tester. */
+  switch (sym->sym) {
+  case SDLK_RETURN: case SDLK_KP_ENTER:
+      return sshift ? 0x8D : 0x0D;
+  case SDLK_BACKSPACE:
+      return sshift ? 0x94 : 0x14;  /* C64 DEL, shifted = INST */
+  case SDLK_DELETE:
+      return 0x94;  /* C64 INSERT */
+  case SDLK_HOME:
+      return sshift ? 0x93 : 0x13;
+  case SDLK_UP:
+      return 0x91;  /* cursor up */
+  case SDLK_DOWN:
+      return 0x11;  /* cursor down */
+  case SDLK_LEFT:
+      return 0x9D;  /* cursor left */
+  case SDLK_RIGHT:
+      return 0x1D;  /* cursor right */
+  case SDLK_TAB:
+      /* RUN/STOP. Must be CHR$(3): that is the byte C*Base
+       * and friends check for to abort a listing or the
+       * more/pause prompt. It used to send 0x09, which did
+       * nothing, so there was no way to stop a scroll
+       * (GitHub issue #4). */
+      return 0x03;
+  case SDLK_F1:  return sshift ? 0x89 : 0x85;
+  case SDLK_F2:  return 0x89;
+  case SDLK_F3:  return sshift ? 0x8A : 0x86;
+  case SDLK_F4:  return 0x8A;
+  case SDLK_F5:  return sshift ? 0x8B : 0x87;
+  case SDLK_F6:  return 0x8B;
+  case SDLK_F7:  return sshift ? 0x8C : 0x88;
+  case SDLK_F8:  return 0x8C;
+  case SDLK_SPACE:
+      return 0x20;
+  case SDLK_PAGEUP:
+      return 0;
+  case SDLK_PAGEDOWN:
+      return 0;
+  default:
+      break;
+  }
+
+  /* ALT (Commodore) + key: use keytable CBM column */
+  if (cbm && keytable[sym->sym][2]) {
+      key = keytable[sym->sym][2];
+      return key;
+  }
+
+  /* CTRL + key: use keytable Ctrl column (colors etc.) */
+  if (ctrl && keytable[sym->sym][3]) {
+      key = keytable[sym->sym][3];
+      return key;
+  }
+
+  /* Regular typing: use SDL unicode value → PETSCII */
+  {
+      unsigned int uc = sym->unicode;
+
+      /* Standard ASCII printable range */
+      if (uc >= 32 && uc < 127) {
+          /* PETSCII case swap: lowercase → uppercase PETSCII */
+          if (uc >= 'a' && uc <= 'z') {
+              key = uc - 32;  /* a(97) → A(65) in PETSCII */
+          } else if (uc >= 'A' && uc <= 'Z') {
+              key = uc + 128;  /* A(65) → shifted A(193) in PETSCII */
+          } else {
+              key = (unsigned char)uc;  /* punctuation/numbers = same */
+          }
+          return key;
+      }
+
+      /* Swedish/German characters → PETSCII.
+       * These map to the screencodes where the localized ROM
+       * has the corresponding glyphs. Works regardless of
+       * active charset — the byte is the same, only display differs. */
+      switch (uc) {
+      /* Swedish: å→sc29, ö→sc28, ä→sc27 */
+      case 0x00E5: return 0x5D; /* å */
+      case 0x00C5: return 0xDD; /* Å */
+      case 0x00F6: return 0x5C; /* ö */
+      case 0x00D6: return 0xDC; /* Ö */
+      case 0x00E4: return 0x5B; /* ä */
+      case 0x00C4: return 0xDB; /* Ä */
+      /* German: ü, ß — use same Swedish codes since most
+       * BBSes don't have dedicated German PETSCII support.
+       * ü→same as ä position, ß→same as £ */
+      case 0x00FC: return 0x5B; /* ü → ä position */
+      case 0x00DC: return 0xDB; /* Ü → Ä position */
+      case 0x00DF: return 0x5C; /* ß → ö position */
+      }
+  }
+
+  /* Fallback: use keytable, then raw sym for ASCII range */
+  if (shift) {
+      key = keytable[sym->sym][1];
+  } else {
+      key = keytable[sym->sym][0];
+  }
+  /* If keytable returned 0, try using sym directly for ASCII keys */
+  if (key == 0 && sym->sym >= 32 && sym->sym < 127) {
+      unsigned char sc = (unsigned char)sym->sym;
+      if (sc >= 'a' && sc <= 'z') key = sc - 32;
+      else if (sc >= 'A' && sc <= 'Z') key = sc + 128;
+      else key = sc;
+  }
+
+  return key;
+}
+
 int kbd_getkey() {
     SDL_Event event;
     int c, f;
     unsigned char key = 0;
     
-    unsigned char shift, ctrl, cbm, sshift;
+    unsigned char shift, ctrl, cbm;
  
     
-    if (SDL_PollEvent(&event)) {
+    while (SDL_PollEvent(&event)) {
+        if (event.type == SDL_MOUSEMOTION) {
+            /* Update terminal hover feedback without delaying queued input. */
+            if (event_hook && kbd_focus == FOCUS_TERM) event_hook(&event);
+            continue;
+        }
+        if (event_hook && event_hook(&event)) return 0;
         switch (event.type) {
                 
             case SDL_QUIT:
@@ -427,7 +537,7 @@ int kbd_getkey() {
                 break;
 
             case SDL_KEYDOWN:
-                
+                if ((unsigned)event.key.keysym.sym >= SDLK_LAST) return 0;
                 if (kbd_focus == FOCUS_TERM) {
                     /* Commodore+Shift (Alt+Shift) flips the display charset case,
                      * just like it does on a real C64 — handy when a board leaves
@@ -473,15 +583,34 @@ int kbd_getkey() {
                          * Synchronet, Enigma and WWIV decode. */
                         int kshift = (event.key.keysym.mod & KMOD_SHIFT) ? 1 : 0;
                         int kalt = (event.key.keysym.mod & KMOD_ALT) ? 1 : 0;
+                        int kctrl = (event.key.keysym.mod & KMOD_CTRL) ? 1 : 0;
                         /* Right Alt is AltGr on most non-US layouts. When it
                          * produced a character of its own (German AltGr+Q = '@'),
                          * type that instead of sending ESC+letter. */
                         if ((event.key.keysym.mod & (KMOD_RALT | KMOD_MODE)) && !(event.key.keysym.mod & KMOD_LALT) &&
                             event.key.keysym.unicode >= 32 && event.key.keysym.unicode != 127 &&
                             event.key.keysym.unicode != (Uint16)event.key.keysym.sym) {
-                            kalt = 0;
+                            kalt = kctrl = 0;
                         }
-                        int kctrl = (event.key.keysym.mod & KMOD_CTRL) ? 1 : 0;
+                        if (cfg_display==ATARI_800) {
+                          switch (event.key.keysym.sym) {
+                          case SDLK_UP: return 0x1c;
+                          case SDLK_DOWN: return 0x1d;
+                          case SDLK_LEFT: return 0x1e;
+                          case SDLK_RIGHT: return 0x1f;
+                          case SDLK_RETURN: case SDLK_KP_ENTER: return 0x9b;
+                          case SDLK_HOME: return 0x7d;
+                          case SDLK_BACKSPACE: return 0x7e;
+                          case SDLK_TAB: return 0x7f;
+                          case SDLK_INSERT: return kshift ? 0x9d : 0xff;
+                          case SDLK_DELETE: return kshift ? 0x9c : 0xfe;
+                          default: break;
+                          }
+                          if (event.key.keysym.sym >= SDLK_F1 && event.key.keysym.sym <= SDLK_F12) return 0;
+                        }
+                        if (profiles[cfg_display].platform==PLATFORM_AMIGA &&
+                            event.key.keysym.unicode>=160 && event.key.keysym.unicode<=255)
+                          return event.key.keysym.unicode;
                         switch (event.key.keysym.sym) {
                         case SDLK_UP:    net_send_string((const unsigned char *)"\033[A"); return 0;
                         case SDLK_DOWN:  net_send_string((const unsigned char *)"\033[B"); return 0;
@@ -570,136 +699,12 @@ int kbd_getkey() {
                         }
                         return 0;
                     } else {
-                        /* PETSCII mode: Unicode-first input.
-                         * ALT = Commodore key, CTRL = C64 Ctrl key.
-                         * Regular typing uses SDL unicode → PETSCII conversion.
-                         * Modifier combos fall through to keytable lookup. */
-                        shift = (event.key.keysym.mod & (KMOD_SHIFT | KMOD_CAPS)) ? 1 : 0;
-                        ctrl = (event.key.keysym.mod & KMOD_CTRL) ? 1 : 0;
-                        cbm = (event.key.keysym.mod & KMOD_ALT) ? 1 : 0;
-                        /* Caps Lock is for letters only. Counted as Shift it
-                         * turned RETURN into shift-RETURN, HOME into CLR (wiping
-                         * the screen) and F1 into F2. */
-                        sshift = (event.key.keysym.mod & KMOD_SHIFT) ? 1 : 0;
-                        /* Right Alt is AltGr on Swedish, German and most other
-                         * non-US layouts: AltGr+2 is '@', AltGr+8 is '['. Treated
-                         * as the Commodore key it sent colour codes instead. If
-                         * AltGr produced an ASCII character of its own, type it. */
-                        if (cbm && (event.key.keysym.mod & (KMOD_RALT | KMOD_MODE)) && !(event.key.keysym.mod & KMOD_LALT) &&
-                            event.key.keysym.unicode >= 32 && event.key.keysym.unicode < 127 &&
-                            event.key.keysym.unicode != (Uint16)event.key.keysym.sym) {
-                            cbm = 0;
-                        }
-
-                        /* Special keys: fixed PETSCII codes. They go through petscii_done so
-                         * macro recording captures RETURN, cursor keys, DEL, F-keys and space. */
-                        switch (event.key.keysym.sym) {
-                        case SDLK_RETURN: case SDLK_KP_ENTER:
-                            key = sshift ? 0x8D : 0x0D; goto petscii_done;
-                        case SDLK_BACKSPACE:
-                            key = sshift ? 0x94 : 0x14; goto petscii_done;  /* C64 DEL, shifted = INST */
-                        case SDLK_DELETE:
-                            key = 0x94; goto petscii_done;  /* C64 INSERT */
-                        case SDLK_HOME:
-                            key = sshift ? 0x93 : 0x13; goto petscii_done;
-                        case SDLK_UP:
-                            key = 0x91; goto petscii_done;  /* cursor up */
-                        case SDLK_DOWN:
-                            key = 0x11; goto petscii_done;  /* cursor down */
-                        case SDLK_LEFT:
-                            key = 0x9D; goto petscii_done;  /* cursor left */
-                        case SDLK_RIGHT:
-                            key = 0x1D; goto petscii_done;  /* cursor right */
-                        case SDLK_TAB:
-                            /* RUN/STOP. Must be CHR$(3): that is the byte C*Base
-                             * and friends check for to abort a listing or the
-                             * more/pause prompt. It used to send 0x09, which did
-                             * nothing, so there was no way to stop a scroll
-                             * (GitHub issue #4). */
-                            key = 0x03; goto petscii_done;
-                        case SDLK_F1:  key = sshift ? 0x89 : 0x85; goto petscii_done;
-                        case SDLK_F2:  key = 0x89; goto petscii_done;
-                        case SDLK_F3:  key = sshift ? 0x8A : 0x86; goto petscii_done;
-                        case SDLK_F4:  key = 0x8A; goto petscii_done;
-                        case SDLK_F5:  key = sshift ? 0x8B : 0x87; goto petscii_done;
-                        case SDLK_F6:  key = 0x8B; goto petscii_done;
-                        case SDLK_F7:  key = sshift ? 0x8C : 0x88; goto petscii_done;
-                        case SDLK_F8:  key = 0x8C; goto petscii_done;
-                        case SDLK_SPACE:
-                            key = 0x20; goto petscii_done;
-                        case SDLK_PAGEUP:
-                            ui_pageup(); return 0;
-                        case SDLK_PAGEDOWN:
-                            ui_pagedown(); return 0;
-                        default:
-                            break;
-                        }
-
-                        /* ALT (Commodore) + key: use keytable CBM column */
-                        if (cbm && keytable[event.key.keysym.sym][2]) {
-                            key = keytable[event.key.keysym.sym][2];
-                            goto petscii_done;
-                        }
-
-                        /* CTRL + key: use keytable Ctrl column (colors etc.) */
-                        if (ctrl && keytable[event.key.keysym.sym][3]) {
-                            key = keytable[event.key.keysym.sym][3];
-                            goto petscii_done;
-                        }
-
-                        /* Regular typing: use SDL unicode value → PETSCII */
-                        {
-                            unsigned int uc = event.key.keysym.unicode;
-
-                            /* Standard ASCII printable range */
-                            if (uc >= 32 && uc < 127) {
-                                /* PETSCII case swap: lowercase → uppercase PETSCII */
-                                if (uc >= 'a' && uc <= 'z') {
-                                    key = uc - 32;  /* a(97) → A(65) in PETSCII */
-                                } else if (uc >= 'A' && uc <= 'Z') {
-                                    key = uc + 128;  /* A(65) → shifted A(193) in PETSCII */
-                                } else {
-                                    key = (unsigned char)uc;  /* punctuation/numbers = same */
-                                }
-                                goto petscii_done;
-                            }
-
-                            /* Swedish/German characters → PETSCII.
-                             * These map to the screencodes where the localized ROM
-                             * has the corresponding glyphs. Works regardless of
-                             * active charset — the byte is the same, only display differs. */
-                            switch (uc) {
-                            /* Swedish: å→sc29, ö→sc28, ä→sc27 */
-                            case 0x00E5: key = 0x5D; goto petscii_done; /* å */
-                            case 0x00C5: key = 0xDD; goto petscii_done; /* Å */
-                            case 0x00F6: key = 0x5C; goto petscii_done; /* ö */
-                            case 0x00D6: key = 0xDC; goto petscii_done; /* Ö */
-                            case 0x00E4: key = 0x5B; goto petscii_done; /* ä */
-                            case 0x00C4: key = 0xDB; goto petscii_done; /* Ä */
-                            /* German: ü, ß — use same Swedish codes since most
-                             * BBSes don't have dedicated German PETSCII support.
-                             * ü→same as ä position, ß→same as £ */
-                            case 0x00FC: key = 0x5B; goto petscii_done; /* ü → ä position */
-                            case 0x00DC: key = 0xDB; goto petscii_done; /* Ü → Ä position */
-                            case 0x00DF: key = 0x5C; goto petscii_done; /* ß → ö position */
-                            }
-                        }
-
-                        /* Fallback: use keytable, then raw sym for ASCII range */
-                        if (shift) {
-                            key = keytable[event.key.keysym.sym][1];
-                        } else {
-                            key = keytable[event.key.keysym.sym][0];
-                        }
-                        /* If keytable returned 0, try using sym directly for ASCII keys */
-                        if (key == 0 && event.key.keysym.sym >= 32 && event.key.keysym.sym < 127) {
-                            unsigned char sc = (unsigned char)event.key.keysym.sym;
-                            if (sc >= 'a' && sc <= 'z') key = sc - 32;
-                            else if (sc >= 'A' && sc <= 'Z') key = sc + 128;
-                            else key = sc;
-                        }
-
-                    petscii_done:
+                        if (event.key.keysym.sym == SDLK_PAGEUP) { ui_pageup(); return 0; }
+                        if (event.key.keysym.sym == SDLK_PAGEDOWN) { ui_pagedown(); return 0; }
+                        key = kbd_petscii(&event.key.keysym);
+                        shift = (event.key.keysym.mod & (KMOD_SHIFT | KMOD_CAPS)) != 0;
+                        ctrl = (event.key.keysym.mod & KMOD_CTRL) != 0;
+                        cbm = (event.key.keysym.mod & KMOD_ALT) != 0;
                         if (macro_rec && key != 0) {
                             macrobuf_key[macro_len] = key;
                             macrobuf_shift[macro_len] = shift;
@@ -726,9 +731,10 @@ int kbd_getkey() {
                 break;
                 
         }
+        break;
     }
     
-    if (seqfile_open) {
+    if (seqfile_open && kbd_focus == FOCUS_TERM) {
         if ((c = fgetc(seqfile)) == EOF) {
             fclose(seqfile);
             seqfile_open = SDL_FALSE;
@@ -738,7 +744,7 @@ int kbd_getkey() {
         }
     }
     
-    if (macro_play) {
+    if (macro_play && kbd_focus == FOCUS_TERM) {
         /* Bounds-check the index: if recording was (re)started mid-playback,
          * macro_len can drop below macro_ctr, and an "== macro_len" exit test
          * would let macro_ctr run off the end of the buffer (OOB read whose

@@ -11,4 +11,5 @@ void session_status_tick(void);
 void session_status_message(const char *text, unsigned int ms);  /* transient override */
 
 /* Feed received bytes; returns 1 once the ZMODEM ZRQINIT sentinel has been seen. */
+void session_reset_sentinel(void);
 int session_zmodem_sentinel(int c);

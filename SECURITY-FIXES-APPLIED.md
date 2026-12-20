@@ -145,7 +145,7 @@ turning a read into a multi-gigabyte out-of-bounds copy.
 
 ### Compilation Verification
 ```bash
-cd /Users/davidjacoby/code/AI/CGTerm-3.0
+cd /path/to/CGTerm-3.0
 make clean && make
 # Result: Successful compilation with all security fixes
 ```

@@ -3,6 +3,7 @@
 #include "gfx.h"
 #include "keyboard.h"
 #include "kernal.h"
+#include "tab_limits.h"
 #include "sound.h"
 #include "config.h"
 
@@ -22,6 +23,19 @@ unsigned char enableshiftcbm;
 unsigned char rvson;
 static unsigned char last_was_cr = 0;
 
+
+void kernal_select_tab(int slot, int fresh) {
+  static struct { unsigned char shift, reverse, cr; } state[MAX_BOARD_TABS];
+  static int current;
+  if ((unsigned)slot >= MAX_BOARD_TABS) return;
+  state[current].shift = enableshiftcbm;
+  state[current].reverse = rvson;
+  state[current].cr = last_was_cr;
+  current = slot;
+  enableshiftcbm = fresh ? 1 : state[slot].shift;
+  rvson = fresh ? 0 : state[slot].reverse;
+  last_was_cr = fresh ? 0 : state[slot].cr;
+}
 
 int kernal_init(void) {
   int c;

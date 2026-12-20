@@ -26,7 +26,7 @@ UNAME_S := $(shell uname -s)
 ifneq (,$(findstring MINGW,$(UNAME_S))$(findstring MSYS,$(UNAME_S)))
   WINDOWS_BUILD := 1
   EXESUFFIX := .exe
-  SOCKETLIBS := -lws2_32
+  SOCKETLIBS := -lws2_32 -ladvapi32 -lbcrypt
   # Music: SDL_mixer 1.2 when it is installed (what the released zip is
   # cross-compiled with), else libopenmpt as on macOS and Linux. MSYS2 no
   # longer packages SDL_mixer 1.2 (December 2026).
@@ -70,7 +70,7 @@ ifeq ($(UNAME_S),Darwin)
     BREW_PREFIX := /opt/homebrew
   endif
   BREW_CFLAGS := -I$(BREW_PREFIX)/include
-  BREW_LDFLAGS := -L$(BREW_PREFIX)/lib
+  BREW_LDFLAGS := -L$(BREW_PREFIX)/lib -framework Cocoa -framework Security -framework ImageIO -framework UniformTypeIdentifiers
 endif
 
 # User-overridable optimization/warning flags.
@@ -109,8 +109,13 @@ ifeq ($(WINDOWS_BUILD),1)
     SDL_LIBS := $(call winpath,$(SDL_LIBS))
   endif
 endif
-REQUIRED_CFLAGS := $(SDL_CFLAGS) -DPREFIX=\"$(PREFIX)\" -DCGTERM_DATADIR=\"$(DATADIR)\" -I$(SRCDIR) $(PLATFORM_CFLAGS) $(OPENMPT_CFLAGS) $(BREW_CFLAGS)
-REQUIRED_LDFLAGS := $(SDL_LIBS) $(SOCKETLIBS) $(BREW_LDFLAGS) $(OPENMPT_LIBS) -lm
+SECURITY_LIBS ?= -lcurl
+ifeq ($(UNAME_S),Linux)
+  SECRET_CFLAGS ?= $(shell pkg-config --cflags libsecret-1)
+  SECRET_LIBS ?= $(shell pkg-config --libs libsecret-1)
+endif
+REQUIRED_CFLAGS := $(SECRET_CFLAGS) $(SDL_CFLAGS) -DPREFIX=\"$(PREFIX)\" -DCGTERM_DATADIR=\"$(DATADIR)\" -I$(SRCDIR) $(PLATFORM_CFLAGS) $(OPENMPT_CFLAGS) $(BREW_CFLAGS)
+REQUIRED_LDFLAGS := $(SDL_LIBS) $(SOCKETLIBS) $(BREW_LDFLAGS) $(OPENMPT_LIBS) $(SECRET_LIBS) $(SECURITY_LIBS) -lm
 
 # -MMD -MP emit per-object .d header-dependency files (see -include below) so a
 # changed .h triggers a rebuild of the objects that use it.
@@ -120,6 +125,7 @@ ALL_CFLAGS := $(CFLAGS) $(HARDEN_CFLAGS) $(REQUIRED_CFLAGS) -MMD -MP
 ALL_LDFLAGS := $(HARDEN_CFLAGS) $(HARDEN_LDFLAGS) $(LDFLAGS) $(REQUIRED_LDFLAGS)
 
 COMMON_SRCS := \
+	vault.c \
 	kernal.c \
 	gfx.c \
 	net.c \
@@ -134,6 +140,8 @@ COMMON_SRCS := \
 	macro.c \
 	clipboard.c \
 	modem.c \
+	modem_audio.c \
+	radio.c \
 	music.c \
 	music_preload.c \
 	ansi.c \
@@ -142,6 +150,15 @@ COMMON_SRCS := \
 	ui.c
 
 TERM_SRCS := \
+	ultimate.c \
+	ultimate_ident.c \
+	vice.c \
+	thumbnail.c \
+	signal_forms.c \
+	signal_scene.c \
+	signal_draw.c \
+	board_tabs.c \
+	orbit.c \
 	xfer.c \
 	xmodem.c \
 	punter.c \
@@ -166,11 +183,17 @@ EDIT_SRCS := \
 
 COMMON_OBJS := $(addprefix $(OBJDIR)/,$(COMMON_SRCS:.c=.o))
 TERM_OBJS := $(addprefix $(OBJDIR)/,$(TERM_SRCS:.c=.o))
+ifeq ($(UNAME_S),Darwin)
+  TERM_OBJS += $(OBJDIR)/thumbnail_mac.o
+endif
 CHAT_OBJS := $(addprefix $(OBJDIR)/,$(CHAT_SRCS:.c=.o))
 EDIT_OBJS := $(addprefix $(OBJDIR)/,$(EDIT_SRCS:.c=.o))
 
 TARGETS := \
 	$(BIN_LOCAL_DIR)/cgterm$(EXESUFFIX) \
+	$(BIN_LOCAL_DIR)/cgterm-orbit$(EXESUFFIX) \
+	$(BIN_LOCAL_DIR)/cgterm-signal$(EXESUFFIX) \
+	$(BIN_LOCAL_DIR)/cgterm-workspace$(EXESUFFIX) \
 	$(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX) \
 	$(BIN_LOCAL_DIR)/cgedit$(EXESUFFIX) \
 	$(BIN_LOCAL_DIR)/testkbd$(EXESUFFIX)
@@ -194,10 +217,21 @@ $(BIN_LOCAL_DIR):
 $(OBJDIR)/%.o: $(SRCDIR)/%.c | $(OBJDIR)
 	$(CC) $(ALL_CFLAGS) -c $< -o $@
 
+$(OBJDIR)/thumbnail_mac.o: $(SRCDIR)/thumbnail_mac.m | $(OBJDIR)
+	$(CC) $(ALL_CFLAGS) -fobjc-arc -c $< -o $@
+
 # pull in auto-generated header dependencies (.d files from -MMD)
 -include $(wildcard $(OBJDIR)/*.d)
 
 $(BIN_LOCAL_DIR)/cgterm$(EXESUFFIX): $(OBJDIR)/cgterm.o $(COMMON_OBJS) $(TERM_OBJS) | $(BIN_LOCAL_DIR)
+	$(CC) -o $@ $^ $(ALL_LDFLAGS)
+
+# The alternate shell has a separate entry object and executable. Classic
+# cgterm keeps its startup, menus, and command-line behavior.
+$(OBJDIR)/cgterm-orbit.o: $(SRCDIR)/cgterm.c | $(OBJDIR)
+	$(CC) $(ALL_CFLAGS) -DCGTERM_ORBIT -c $< -o $@
+
+$(BIN_LOCAL_DIR)/cgterm-signal$(EXESUFFIX) $(BIN_LOCAL_DIR)/cgterm-orbit$(EXESUFFIX) $(BIN_LOCAL_DIR)/cgterm-workspace$(EXESUFFIX): $(OBJDIR)/cgterm-orbit.o $(COMMON_OBJS) $(TERM_OBJS) | $(BIN_LOCAL_DIR)
 	$(CC) -o $@ $^ $(ALL_LDFLAGS)
 
 $(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX): $(OBJDIR)/cgchat.o $(COMMON_OBJS) $(CHAT_OBJS) | $(BIN_LOCAL_DIR)
@@ -221,6 +255,8 @@ install: all installdirs
 	@if [ -x "$(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX)" ]; then $(STRIP) $(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX) || true; fi
 	@if [ -x "$(BIN_LOCAL_DIR)/cgedit$(EXESUFFIX)" ]; then $(STRIP) $(BIN_LOCAL_DIR)/cgedit$(EXESUFFIX) || true; fi
 	$(INSTALL) -m 0755 $(BIN_LOCAL_DIR)/cgterm$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm$(EXESUFFIX)
+	$(INSTALL) -m 0755 $(BIN_LOCAL_DIR)/cgterm-signal$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm-signal$(EXESUFFIX)
+	$(INSTALL) -m 0755 $(BIN_LOCAL_DIR)/cgterm-workspace$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm-workspace$(EXESUFFIX)
 	$(INSTALL) -m 0755 $(BIN_LOCAL_DIR)/cgchat$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgchat$(EXESUFFIX)
 	$(INSTALL) -m 0755 $(BIN_LOCAL_DIR)/cgedit$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgedit$(EXESUFFIX)
 	$(INSTALL) -m 0644 $(ASSETDIR)/*.bmp $(DESTDIR)$(DATADIR)/
@@ -232,7 +268,7 @@ install: all installdirs
 	@if ls $(ASSETDIR)/*.txt >/dev/null 2>&1; then $(INSTALL) -m 0644 $(ASSETDIR)/*.txt $(DESTDIR)$(DATADIR)/; fi
 	$(MKDIR_P) $(DESTDIR)$(DATADIR)/fonts
 	$(INSTALL) -m 0644 $(ASSETDIR)/fonts/*.bmp $(DESTDIR)$(DATADIR)/fonts/
-	$(INSTALL) -m 0644 $(ASSETDIR)/fonts/LICENSES.txt $(DESTDIR)$(DATADIR)/fonts/
+	$(INSTALL) -m 0644 $(ASSETDIR)/fonts/LICENSES.txt $(ASSETDIR)/fonts/Apache-2.0.txt $(ASSETDIR)/fonts/RobotoMono-OFL.txt $(ASSETDIR)/fonts/Inter-OFL.txt $(ASSETDIR)/fonts/JetBrainsMono-OFL.txt $(ASSETDIR)/fonts/Board-fonts.txt $(ASSETDIR)/fonts/*-license.txt $(DESTDIR)$(DATADIR)/fonts/
 	$(MKDIR_P) $(DESTDIR)$(DATADIR)/licenses
 	$(INSTALL) -m 0644 LICENSE THIRD-PARTY-NOTICES.txt $(DESTDIR)$(DATADIR)/licenses/
 	@if [ -f "$(ASSETDIR)/fonts/C64_TrueType_v1.2.1-STYLE/license.txt" ]; then \
@@ -264,15 +300,15 @@ test-asan:
 
 check: test
 
-test: | $(OBJDIR)
+test: test-audio | $(OBJDIR)
 	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_diskimage tests/test_diskimage.c $(SRCDIR)/diskimage.c $(SRCDIR)/dir.c $(ALL_LDFLAGS)
 	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_xfer tests/test_xfer.c $(SRCDIR)/xfer.c $(SRCDIR)/xmodem.c $(SRCDIR)/punter.c $(SRCDIR)/rainbow.c $(SRCDIR)/zmodem.c $(SRCDIR)/crc.c $(SRCDIR)/diskimage.c $(SRCDIR)/dir.c $(ALL_LDFLAGS)
-	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_ansi tests/test_ansi.c $(SRCDIR)/ansi.c $(SRCDIR)/gfx.c $(SRCDIR)/font.c $(SRCDIR)/cp437font.c $(SRCDIR)/config.c $(SRCDIR)/paths.c $(SRCDIR)/menu.c $(SRCDIR)/kernal.c $(ALL_LDFLAGS)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_ansi tests/test_ansi.c $(SRCDIR)/ansi.c $(SRCDIR)/gfx.c $(SRCDIR)/font.c $(SRCDIR)/cp437font.c $(SRCDIR)/config.c tests/mock_vault.c $(SRCDIR)/paths.c $(SRCDIR)/menu.c $(SRCDIR)/kernal.c $(ALL_LDFLAGS)
 	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_login tests/test_login.c $(SRCDIR)/login.c $(ALL_LDFLAGS)
 	$(CC) $(TEST_CFLAGS) -DCGTERM_TEST -o $(OBJDIR)/test_net tests/test_net.c $(SRCDIR)/net.c $(ALL_LDFLAGS)
 	$(OBJDIR)/test_diskimage
 	$(OBJDIR)/test_xfer
-	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_config tests/test_config.c $(SRCDIR)/config.c $(SRCDIR)/paths.c $(ALL_LDFLAGS)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_config tests/test_config.c $(SRCDIR)/config.c tests/mock_vault.c $(SRCDIR)/paths.c $(ALL_LDFLAGS)
 	$(OBJDIR)/test_login
 	$(OBJDIR)/test_net
 	$(OBJDIR)/test_config
@@ -296,7 +332,7 @@ fuzz: | $(OBJDIR)
 	$(OBJDIR)/fuzz_diskimage $(FUZZ_ITER) $(FUZZ_TYPE)
 	$(CC) -O1 -g $(FUZZ_SAN) $(REQUIRED_CFLAGS) -DCGTERM_TEST -o $(OBJDIR)/fuzz_net tests/fuzz_net.c $(SRCDIR)/net.c $(ALL_LDFLAGS)
 	$(OBJDIR)/fuzz_net $(FUZZ_ITER)
-	$(CC) -O1 -g $(FUZZ_SAN) $(REQUIRED_CFLAGS) -Itests -o $(OBJDIR)/fuzz_ansi tests/fuzz_ansi.c $(SRCDIR)/ansi.c $(SRCDIR)/gfx.c $(SRCDIR)/font.c $(SRCDIR)/cp437font.c $(SRCDIR)/config.c $(SRCDIR)/paths.c $(SRCDIR)/menu.c $(SRCDIR)/kernal.c $(ALL_LDFLAGS)
+	$(CC) -O1 -g $(FUZZ_SAN) $(REQUIRED_CFLAGS) -Itests -o $(OBJDIR)/fuzz_ansi tests/fuzz_ansi.c $(SRCDIR)/ansi.c $(SRCDIR)/gfx.c $(SRCDIR)/font.c $(SRCDIR)/cp437font.c $(SRCDIR)/config.c tests/mock_vault.c $(SRCDIR)/paths.c $(SRCDIR)/menu.c $(SRCDIR)/kernal.c $(ALL_LDFLAGS)
 	CGTERM_ASSET_DIR=assets SDL_VIDEODRIVER=dummy $(OBJDIR)/fuzz_ansi $(FUZZ_ITER)
 
 # Source tarball exactly as released: tracked files only, minus the paths
@@ -311,8 +347,61 @@ checksums:
 	cd dist && shasum -a 256 CGTerm-3.0-*.zip CGTerm-3.0-*.tar.gz > SHA256SUMS && cat SHA256SUMS
 
 uninstall:
-	$(RM) $(DESTDIR)$(BINDIR)/cgterm$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgchat$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgedit$(EXESUFFIX)
+	$(RM) $(DESTDIR)$(BINDIR)/cgterm-signal$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm-workspace$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm-orbit$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgterm$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgchat$(EXESUFFIX) $(DESTDIR)$(BINDIR)/cgedit$(EXESUFFIX)
 	$(RM) -r $(DESTDIR)$(DATADIR)
 	-rmdir $(DESTDIR)$(dir $(DATADIR)) 2>/dev/null || true
 
 
+
+# Orbit UI checks use the real renderer and SDL event queue without a display.
+.PHONY: test-orbit
+test-orbit: $(filter-out $(OBJDIR)/vault.o,$(COMMON_OBJS)) $(filter-out $(OBJDIR)/orbit.o,$(TERM_OBJS)) tests/mock_vault.c
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_orbit tests/test_orbit.c $^ $(ALL_LDFLAGS)
+	@task_home=$$(mktemp -d) || exit 1; trap 'rm -rf "$$task_home"' 0; \
+	 HOME="$$task_home" CGTERM_ASSET_DIR=assets SDL_VIDEODRIVER=dummy SDL_AUDIODRIVER=dummy $(OBJDIR)/test_orbit
+
+.PHONY: test-workspace
+test-workspace: test-orbit
+
+# End-to-end login regression runs with a fresh, isolated profile.
+.PHONY: test-signal test-signal-login test-parity
+test-signal: test-workspace test-signal-login test-parity test-audio test-ultimate
+
+.PHONY: test-ultimate
+test-ultimate: | $(OBJDIR)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_ultimate -DCGTERM_IDENT_TEST tests/test_ultimate.c src/ultimate.c src/ultimate_ident.c src/diskimage.c src/dir.c src/paths.c $(ALL_LDFLAGS)
+	python3 tests/test_ultimate.py $(OBJDIR)/test_ultimate
+
+.PHONY: test-audio test-radio-live
+test-audio: | $(OBJDIR)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_modem tests/test_modem_audio.c src/modem_audio.c -lm $(SAN)
+	$(OBJDIR)/test_modem
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_radio tests/test_radio.c $(ALL_LDFLAGS)
+	SDL_AUDIODRIVER=dummy $(OBJDIR)/test_radio
+
+# Explicit opt-in. The normal suites never contact the radio station.
+test-radio-live: test-audio
+	SDL_AUDIODRIVER=dummy $(OBJDIR)/test_radio --live
+
+test-parity:
+	python3 tests/test_parity.py
+
+test-signal-login: $(filter-out $(OBJDIR)/vault.o,$(COMMON_OBJS)) $(TERM_OBJS) tests/mock_vault.c
+	$(CC) $(TEST_CFLAGS) -DCGTERM_ORBIT -o $(OBJDIR)/test_signal_login tests/test_signal_login.c $^ $(ALL_LDFLAGS)
+	@task_home=$$(mktemp -d) || exit 1; trap 'rm -rf "$$task_home"' 0; \
+	 CGTERM_TEST_HOME="$$task_home" CGTERM_ASSET_DIR=assets SDL_VIDEODRIVER=dummy $(OBJDIR)/test_signal_login
+
+# Explicit integration test. Only use a temporary, random OS credential.
+.PHONY: test-vault
+test-vault: | $(OBJDIR)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_vault$(EXESUFFIX) tests/test_vault.c src/vault.c $(SECRET_LIBS) $(BREW_LDFLAGS) $(SOCKETLIBS) $(SAN)
+	$(OBJDIR)/test_vault$(EXESUFFIX)
+ifeq ($(WINDOWS_BUILD),0)
+	$(CC) $(TEST_CFLAGS) -o $(OBJDIR)/test_vault_migration tests/test_vault_migration.c src/config.c src/vault.c src/paths.c $(SECRET_LIBS) $(BREW_LDFLAGS) $(SAN)
+	$(OBJDIR)/test_vault_migration
+endif
+
+.PHONY: test-tls
+test-tls: | $(OBJDIR)
+	$(CC) $(TEST_CFLAGS) -DCGTERM_TLS_TEST -o $(OBJDIR)/test_tls tests/test_tls.c src/net.c $(ALL_LDFLAGS)
+	python3 tests/test_tls.py $(OBJDIR)/test_tls

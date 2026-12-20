@@ -1,5 +1,7 @@
 #include <stdio.h>
 #include <stdarg.h>
+#include <errno.h>
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <string.h>
 #include <stdlib.h>
@@ -7,6 +9,7 @@
 #include <time.h>
 #ifdef WINDOWS
 #include <direct.h>
+#include <io.h>
 #include <windows.h>
 #else
 #include <unistd.h>
@@ -25,7 +28,9 @@
 #endif
 
 /* Helper function to validate hostname */
-static int validate_hostname(const char *hostname) {
+int cfg_valid_host(const char *hostname) {
+  if (!hostname || strlen(hostname) >= 256) return 0;
+  if (!strncmp(hostname, "tls://", 6)) hostname += 6;
   size_t len = strlen(hostname);
   const char *p;
 
@@ -65,6 +70,28 @@ static int validate_alias(const char *alias) {
 }
 
 
+/* Return zero on malformed or out-of-range input. Check before narrowing. */
+int cfg_parse_port(const char *text) {
+  int n = 0;
+  if (!text) return 0;
+  for (; *text; text++) {
+    if (*text < '0' || *text > '9') return 0;
+    n = 10 * n + *text - '0';
+    if (n > 65535) return 0;
+  }
+  return n;
+}
+
+int cfg_find_bookmark(const char *host, int port) {
+  int b;
+  if (!host) return -1;
+  for (b = 0; b < cfg_numbookmarks; b++) {
+    if (port == cfg_bookmark_port[b] && cfg_bookmark_host[b] &&
+        strcmp(host, cfg_bookmark_host[b]) == 0) return b;
+  }
+  return -1;
+}
+
 int cfg_read = 0;
 
 char *cfg_prefix = NULL;
@@ -79,15 +106,36 @@ int cfg_fullscreen = 0;
 int cfg_localecho = 0;
 int cfg_senddelay = 0;
 int cfg_recvdelay = 0;
+char cfg_vice[512];
+char cfg_ultimate[22];
 int cfg_reconnect = 0;
 unsigned int cfg_nextreconnect = 0;
 int cfg_columns = 40;
 int cfg_rows = 25;
+int cfg_display, cfg_crt;
+const char *const platform_names[4]={"C64","Amiga","Atari","PC/DOS"};
+const DisplayProfile profiles[PROFILE_COUNT]={
+  {"petscii","C64 ROM","C64 ROM",PLATFORM_C64,40,25,8,8},
+  {"ansi","DOS ANSI","IBM VGA",PLATFORM_PC,80,25,8,16},
+  {"c64-pro","Commodore 64","C64 Pro Mono",PLATFORM_C64,40,25,8,8},
+  {"amiga-plus","Amiga Underground","Topaz Plus",PLATFORM_AMIGA,80,25,8,8},
+  {"amiga-scene","Amiga Scene","MicroKnight Plus",PLATFORM_AMIGA,80,25,8,8},
+  {"topaz","Amiga Topaz","Topaz 8",PLATFORM_AMIGA,80,25,8,8},
+  {"microknight","Amiga MicroKnight","MicroKnight",PLATFORM_AMIGA,80,25,8,8},
+  {"mosoul","Amiga Mo'Soul","Mo'Soul",PLATFORM_AMIGA,80,25,8,8},
+  {"atari-st","Atari ST","ST-compatible",PLATFORM_ATARI,80,25,8,16},
+  {"atari-st8","Atari ST Low","ST-compatible",PLATFORM_ATARI,80,25,8,8},
+  {"atari-800","Atari 800","8-bit compatible",PLATFORM_ATARI,40,24,8,8},
+  {"dos-classic","DOS Classic","IBM VGA",PLATFORM_PC,80,25,9,16},
+  {"dos-high","DOS High Resolution","IBM VGA",PLATFORM_PC,80,50,8,8},
+  {"ega","DOS EGA","IBM EGA",PLATFORM_PC,80,25,8,14},
+  {"cga","DOS CGA","IBM CGA",PLATFORM_PC,80,25,8,8}
+};
 int cfg_sound = 1;
 int cfg_numbookmarks = 0;
-char *cfg_bookmark_alias[40];
-char *cfg_bookmark_host[40];
-int cfg_bookmark_port[40];
+char *cfg_bookmark_alias[MAX_BOOKMARKS];
+char *cfg_bookmark_host[MAX_BOOKMARKS];
+int cfg_bookmark_port[MAX_BOOKMARKS];
 char cfg_xferdir[256];
 char cfg_dldir[256];
 char cfg_seqdir[256];
@@ -95,6 +143,8 @@ char cfg_screendir[256];
 int cfg_termmode = 0;
 char cfg_connect_name[128] = "";
 int cfg_charset = 0;
+int cfg_signal_profile;
+int cfg_language = 0; /* Signal interface only. Independent of the ROM. */
 int cfg_case = 1;
 
 /* First problem found while reading a config file. A bad line is skipped
@@ -103,14 +153,67 @@ int cfg_case = 1;
 char cfg_warning[160] = "";
 int cfg_warnings = 0;
 
-/* Restrict a file we just opened for writing to its owner. The notes file
- * holds auto-login passwords in plaintext, and captures and the debug trace
- * contain whatever was typed; with a default umask they were world-readable. */
-void cfg_make_private(FILE *f) {
-#if !defined(WINDOWS) && !defined(__WIN32__)
-  if (f) fchmod(fileno(f), S_IRUSR | S_IWUSR);
+static int finish_replacement(FILE *out, const char *temp, const char *path, int ok) {
+  if (ferror(out)) ok = 0;
+  if (fclose(out) != 0) ok = 0;
+  if (ok && file_replace(temp, path) == 0) return 1;
+  remove(temp);
+  return 0;
+}
+
+int cfg_replace_binary(const char *path, const char *header, const void *bytes, size_t size) {
+  char temp[1024];
+  FILE *out = open_replacement_mode(path, temp, sizeof temp, 1);
+  if (!out) return 0;
+  return finish_replacement(out, temp, path,
+                            fputs(header, out) >= 0 && fwrite(bytes, 1, size, out) == size);
+}
+
+#ifdef WINDOWS
+/* Inspect the opened handle before any I/O. Reject reparse points, device
+ * handles and shared hard links even when opening an existing file. */
+FILE *cfg_windows_file(const char *path, int append) {
+  BY_HANDLE_FILE_INFORMATION info;
+  HANDLE h = CreateFileA(path, append ? GENERIC_WRITE : GENERIC_READ, FILE_SHARE_READ,
+                         NULL, append ? OPEN_ALWAYS : OPEN_EXISTING,
+                         FILE_FLAG_OPEN_REPARSE_POINT, NULL);
+  if (h == INVALID_HANDLE_VALUE) {
+    DWORD code = GetLastError();
+    errno = code == ERROR_FILE_NOT_FOUND || code == ERROR_PATH_NOT_FOUND ? ENOENT : EACCES;
+    return NULL;
+  }
+  if (GetFileType(h) != FILE_TYPE_DISK || !GetFileInformationByHandle(h, &info) ||
+      (info.dwFileAttributes & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+      info.nNumberOfLinks != 1) {
+    CloseHandle(h);
+    errno = EACCES;
+    return NULL;
+  }
+  int fd = _open_osfhandle((intptr_t)h, _O_BINARY | _O_NOINHERIT |
+                           (append ? (_O_WRONLY | _O_APPEND) : _O_RDONLY));
+  if (fd < 0) { CloseHandle(h); return NULL; }
+  FILE *f = _fdopen(fd, append ? "ab" : "rb");
+  if (!f) _close(fd);
+  return f;
+}
+#endif
+
+FILE *cfg_private_append(const char *path) {
+#ifdef WINDOWS
+  return cfg_windows_file(path, 1);
 #else
-  (void)f;
+  int fd = open(path, O_WRONLY | O_APPEND | O_CREAT | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC, 0600);
+  struct stat st;
+  FILE *out;
+  if (fd < 0) return NULL;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+      st.st_nlink != 1 || fchmod(fd, 0600)) {
+    close(fd);
+    return NULL;
+  }
+  out = fdopen(fd, "ab");
+  if (!out) close(fd);
+  return out;
 #endif
 }
 
@@ -126,7 +229,8 @@ static void cfg_warn(const char *fmt, ...) {
   }
 }
    /* 1 = lower/upper (CGTerm default, what PETSCII boards expect), 0 = upper/graphics */
-int cfg_bookmark_termmode[40];
+int cfg_bookmark_termmode[MAX_BOOKMARKS];
+unsigned char cfg_favorite[MAX_BOOKMARKS];
 char cfg_macros[10][256];   /* text macros, sent on Meta+0..9 (issue #8) */
 int cfg_smoothscale = 0;    /* 0 = crisp integer zoom, 1 = stretch to fill window (issue #1) */
 int cfg_editmode = 0;
@@ -134,10 +238,13 @@ int cfg_debugmode = 0;
 int cfg_splash = 1;
 int cfg_modem = 0;
 int cfg_splashfont = 6;  /* C64 Pro Mono */
+int cfg_mono_ui = 1;  /* Use the bundled terminal typeface unless Inter was selected. */
+char cfg_board_tab[16];  /* Signal directory category, empty for automatic selection. */
 int cfg_menufont = 8;  /* Edit Undo */
 int cfg_statusline = 1;
 int cfg_skip_cfg_bookmarks = 0;
 static int cfg_bookmarks_from_cfg = 0;
+static int cfg_bookmark_errors = 0;
 int cfg_autozmodem = 1;
 int cfg_lastprotocol = 0;
 int cfg_lastdirection = 0;
@@ -197,7 +304,12 @@ int cfg_init(char *argv0) {
   {
     const char *appdata = getenv("APPDATA");
     const char *userprofile = getenv("USERPROFILE");
-    if (appdata && appdata[0]) {
+    if (cfg_signal_profile) {
+      const char *base = appdata && *appdata ? appdata : userprofile;
+      if (!base || !*base || strlen(base) > sizeof(userdir)-64) return 1;
+      snprintf(userdir, sizeof(userdir), "%s\\CGTerm Signal", base);
+      if (_mkdir(userdir) && errno != EEXIST) return 1;
+    } else if (appdata && appdata[0]) {
       snprintf(userdir, sizeof(userdir), "%s\\CGTerm", appdata);
       _mkdir(userdir);
     } else if (userprofile && userprofile[0]) {
@@ -210,7 +322,7 @@ int cfg_init(char *argv0) {
       snprintf(userdir, sizeof(userdir), ".");
     }
     cfg_userdir = userdir;
-    {
+    if (!cfg_signal_profile) {
       static const char *legacy[] = { "cgterm.cfg", "cgterm-bookmarks.cfg", "cgterm-notes.cfg", "cgterm-history.log", "cgchat.cfg", "cgedit.cfg", NULL };
       int i;
       /* Old versions kept these files next to the program. Take them from
@@ -232,7 +344,13 @@ int cfg_init(char *argv0) {
     }
   }
 #else
-  snprintf(userdir, sizeof(userdir), "%s", cfg_homedir);
+  if (cfg_signal_profile) {
+    struct stat st;
+    if (*cfg_homedir != '/' || strlen(cfg_homedir) > sizeof(userdir)-64) return 1;
+    snprintf(userdir, sizeof(userdir), "%s/.cgterm-signal", cfg_homedir);
+    if (mkdir(userdir, 0700) && errno != EEXIST) return 1;
+    if (lstat(userdir, &st) || !S_ISDIR(st.st_mode) || st.st_uid != geteuid()) return 1;
+  } else snprintf(userdir, sizeof(userdir), "%s", cfg_homedir);
   cfg_userdir = userdir;
 #endif
 
@@ -290,17 +408,18 @@ int cfg_init(char *argv0) {
 }
 
 
-void real_cfg_change_dir(char *dirbuffer, const char *newdir) {
+int cfg_change_dir(char *dirbuffer, const char *newdir) {
   int l, n;
   char *p;
-  char newdirbuf[1024];
+  char newdirbuf[256];
+  if (!newdir || strlen(newdir) >= sizeof(newdirbuf)) return 0;
 
   snprintf(newdirbuf, sizeof(newdirbuf), "%s", newdir);
   newdir = newdirbuf;
 
   n = strlen(newdir);
   if (n == 0 || (n == 1 && strcmp(".", newdir) == 0)) {
-    return;
+    return 1;
   }
 #ifdef WINDOWS
   /* Strip brackets from drive entries like [D:\] */
@@ -315,14 +434,18 @@ void real_cfg_change_dir(char *dirbuffer, const char *newdir) {
     n--;
   }
   if (n > 1 && newdir[1] == ':' && isalpha((unsigned char)newdir[0])) {
-    snprintf(dirbuffer, 256, "%s\\", newdir);
-    return;
+    /* Keep a drive root absolute. A disk image must retain its extension
+     * so a saved Windows download target is recognized on the next run. */
+    memcpy(dirbuffer, newdir, n);
+    if (n == 2) dirbuffer[n++] = DIRCHAR;
+    dirbuffer[n] = 0;
+    return 1;
   }
 #else
   // Replaces dir if first char is / or ~
   if (newdir[0] == '/' || newdir[0] == '~') {
     snprintf(dirbuffer, 256, "%s", newdir);
-    return;
+    return 1;
   }
   if (newdir[n - 1] == DIRCHAR) {
     newdirbuf[n - 1] = 0;
@@ -332,7 +455,7 @@ void real_cfg_change_dir(char *dirbuffer, const char *newdir) {
   l = strlen(dirbuffer);
   if (l == 0 || (l == 1 && strcmp(".", dirbuffer) == 0)) {
     snprintf(dirbuffer, 256, "%s", newdir);
-    return;
+    return 1;
   }
   if (n == 2 && strcmp("..", newdir) == 0) {
     if ((p = strrchr(dirbuffer, DIRCHAR))) {
@@ -340,39 +463,23 @@ void real_cfg_change_dir(char *dirbuffer, const char *newdir) {
 #ifdef WINDOWS
 	if (p == dirbuffer + 2 && dirbuffer[1] == ':') {
 	  dirbuffer[3] = 0;
-	  return;
+	  return 1;
 	}
 #endif
 	*p = 0;
-	return;
+	return 1;
       } else {
 	dirbuffer[1] = 0;
-	return;
+	return 1;
       }
     }
   }
-  if (dirbuffer[l - 1] != DIRCHAR) {
-    /* Need room for separator + null. dirbuffer is a 256-byte fixed array. */
-    if (l + 1 >= 256) {
-      return;
-    }
-    dirbuffer[l++] = DIRCHAR;
-    dirbuffer[l] = 0;
-  }
-  {
-    size_t used = strlen(dirbuffer);
-    if (used + 1 < 256) {
-      /* bounded append; truncation of an over-long path is intended */
-      snprintf(dirbuffer + used, 256 - used, "%s", newdir);
-    }
-  }
+  /* Reject overlong paths before changing any part of the destination. */
+  if (l + (dirbuffer[l-1] != DIRCHAR) + n >= 256) return 0;
+  if (dirbuffer[l-1] != DIRCHAR) dirbuffer[l++] = DIRCHAR;
+  memcpy(dirbuffer+l, newdir, n+1);
+  return 1;
 }
-
-int cfg_change_dir(char *dirbuffer, const char *newdir) {
-  real_cfg_change_dir(dirbuffer, newdir);
-  return(1);
-}
-
 
 
 int cfg_file_exists(char *filename) {
@@ -396,6 +503,7 @@ int addhost(int num, char *alias, char *hostname, int port) {
     char *chr;
     char _debugMsg[256];
 
+  if (num < 0 || num >= BOOKMARK_LIMIT || !alias || !hostname) return 0;
   snprintf(_debugMsg, sizeof(_debugMsg), "adding %s (%s:%d)", alias, hostname, port);
     cfg_debug(_debugMsg);
   if ((ptr = malloc(strlen(hostname) + 1)) == NULL) {
@@ -433,70 +541,58 @@ int addhost(int num, char *alias, char *hostname, int port) {
 }
 
 
-int addbookmark(char *line) {
-  char alias[256], hostname[256];
-  int port;
+/* Match whole fields. A failed parse must never dial a prefix of a host
+ * or silently replace a malformed port with the Telnet default. */
+static char *trim_field(char *s) {
+  char *end;
+  while (isspace((unsigned char)*s)) s++;
+  end = s + strlen(s);
+  while (end > s && isspace((unsigned char)end[-1])) *--end = 0;
+  return s;
+}
 
-  if (cfg_numbookmarks >= 40) {
-    printf("Too many bookmarks\n");
-    return(0);
+static int parse_bookmark(char *line, char **alias, char **hostname, int *port, int *ansi, unsigned char *favorite) {
+  char *field[5], *p = strchr(line, '=');
+  int n = 0;
+  if (!p) return 0;
+  *p++ = 0;
+  if (strcmp(trim_field(line), "bookmark")) return 0;
+  while (p) {
+    char *start = p;
+    if (n == 5) return 0;
+    p = strchr(p, ',');
+    if (p) *p++ = 0;
+    field[n++] = trim_field(start);
+    if (!field[n-1][0]) return 0;
   }
-
-  port = 23;
-
-  // scanf is a piece of poop!
-  if (sscanf(line, "bookmark = %255[^,] , %255[a-zA-Z0-9._:-] , %d \n", alias, hostname, &port) == 3) {
-  } else if (sscanf(line, "bookmark = %255[a-zA-Z0-9._:-] , %d \n", hostname, &port) == 2) {
-    snprintf(alias, sizeof(alias), "%s", hostname);
-  } else if (sscanf(line, "bookmark = %255[^,] , %255[a-zA-Z0-9._:-] \n", alias, hostname) == 2) {
-  } else if (sscanf(line, "bookmark = %255[a-zA-Z0-9._:-] \n", hostname) == 1) {
-    snprintf(alias, sizeof(alias), "%s", hostname);
-  } else {
-    return(0);
-  }
-
-  /* Validate parsed data before using */
-  if (!validate_hostname(hostname)) {
-    printf("Invalid hostname in config: %s\n", hostname);
-    return(0);
-  }
-
-  if (!validate_alias(alias)) {
-    printf("Invalid alias in config: %s\n", alias);
-    return(0);
-  }
-
-  if (port <= 0 || port > 65535) {
-    printf("Invalid port in config: %d\n", port);
-    return(0);
-  }
-
-  if (!addhost(cfg_numbookmarks, alias, hostname, port)) {
-    /* allocation failed — don't register a NULL bookmark slot */
-    return(0);
-  }
-
-  /* Check for optional mode field: "bookmark = alias, host, port, ansi" */
-  cfg_bookmark_termmode[cfg_numbookmarks] = 0;  /* default: PETSCII */
-  {
-    char *p = line;
-    int commas = 0;
-    while (*p) {
-      if (*p == ',') commas++;
-      if (commas == 3) {
-        p++;
-        while (*p == ' ') p++;
-        if (strncmp(p, "ansi", 4) == 0) {
-          cfg_bookmark_termmode[cfg_numbookmarks] = 1;
-        }
-        break;
-      }
-      p++;
+  if (n == 5 && strcmp(field[4],"favorite")) return 0;
+  if (favorite) *favorite = n == 5;
+  *alias = *hostname = field[0];
+  *port = 23;
+  *ansi = 0;
+  if (n == 2 && strspn(field[1], "0123456789") == strlen(field[1])) {
+    *port = cfg_parse_port(field[1]);
+  } else if (n >= 2) {
+    *hostname = field[1];
+    if (n >= 3) *port = cfg_parse_port(field[2]);
+    if (n >= 4) {
+      int p = 0;
+      while (p < PROFILE_COUNT && strcmp(field[3], profiles[p].token)) ++p;
+      if (p == PROFILE_COUNT) return 0;
+      *ansi = p;
     }
   }
+  if ((n == 1 || (n == 2 && *hostname != *alias)) && !strncmp(*hostname, "tls://", 6)) *port = 992;
+  return *port && cfg_valid_host(*hostname) && (*alias == *hostname || validate_alias(*alias));
+}
 
-  ++cfg_numbookmarks;
-  return(1);
+static int addbookmark(char *line) {
+  char *alias, *hostname;
+  int port, ansi;
+  if (cfg_numbookmarks >= BOOKMARK_LIMIT || !parse_bookmark(line, &alias, &hostname, &port, &ansi, &cfg_favorite[cfg_numbookmarks]) ||
+      !addhost(cfg_numbookmarks, alias, hostname, port)) return 0;
+  cfg_bookmark_termmode[cfg_numbookmarks++] = ansi;
+  return 1;
 }
 
 
@@ -529,7 +625,10 @@ static int cfg_parse_line(const char *linebuf, char *key, size_t keysz, char *va
     p++;
   }
   while (*p && *p != '\r' && *p != '\n') {
+    /* Bookmark records are parsed from the original full line. A truncated
+     * path, hostname or macro would target something the user did not enter. */
     if (n + 1 < valsz) value[n++] = *p;
+    else if (strcmp(key, "bookmark")) return 0;
     p++;
   }
   while (n && (value[n - 1] == ' ' || value[n - 1] == '\t')) n--;
@@ -575,11 +674,11 @@ signed int cfg_readconfig(char *configfile) {
 
 	if (strcmp(key, "host") == 0) {
 	  /* let the resolver decide: "localhost" and tunnel aliases have no dot */
-	  cfg_sethost(value);
+	  if (*value) cfg_sethost(value); else cfg_host = NULL;
 	} else if (strcmp(key, "port") == 0) {
 	  {
 	    int old = cfg_port;
-	    cfg_port = strtol(value, (char **)NULL, 10);
+	    cfg_port = cfg_parse_port(value);
 	    if (cfg_port <= 0 || cfg_port > 65535) {
 	      cfg_warn("Invalid port number in %s: %s", configfile, value);
 	      cfg_port = old;
@@ -594,11 +693,18 @@ signed int cfg_readconfig(char *configfile) {
 	      cfg_senddelay = old;
 	    }
 	  }
-	} else if (strcmp(key, "receivedelay") == 0) {
+	} else if (strcmp(key, "ultimate") == 0) {
+          if (strlen(value)<sizeof cfg_ultimate && !value[strspn(value,"0123456789.:")])
+            strcpy(cfg_ultimate,value);
+        } else if (strcmp(key, "vice") == 0) {
+          if (path_is_absolute(value) && strlen(value)<sizeof cfg_vice) strcpy(cfg_vice,value);
+        } else if (strcmp(key, "crt") == 0) {
+          if (strlen(value) == 1 && *value >= '0' && *value <= '7') cfg_crt = *value - '0';
+        } else if (strcmp(key, "receivedelay") == 0) {
 	  {
 	    int old = cfg_recvdelay;
 	    cfg_recvdelay = strtol(value, (char **)NULL, 10);
-	    if (cfg_recvdelay < 0 || cfg_recvdelay > 10000) {
+	    if (cfg_recvdelay < 0 || (cfg_recvdelay > 10000 && cfg_recvdelay != 14400 && cfg_recvdelay != 28800 && cfg_recvdelay != 57600)) {
 	      cfg_warn("Invalid receive delay in %s: %s", configfile, value);
 	      cfg_recvdelay = old;
 	    }
@@ -669,6 +775,10 @@ signed int cfg_readconfig(char *configfile) {
         cfg_splashfont = strtol(value, (char **)NULL, 10);
         if (cfg_splashfont < 0 || cfg_splashfont > 20) cfg_splashfont = 0;
 
+    } else if (strcmp(key, "boardtab") == 0) {
+        snprintf(cfg_board_tab, sizeof(cfg_board_tab), "%.15s", value);
+    } else if (strcmp(key, "titlefont") == 0) {
+        cfg_mono_ui = strcmp(value, "inter") != 0;
     } else if (strcmp(key, "menufont") == 0) {
         cfg_menufont = strtol(value, (char **)NULL, 10);
         if (cfg_menufont < 0 || cfg_menufont > 20) cfg_menufont = 0;
@@ -730,6 +840,7 @@ signed int cfg_readconfig(char *configfile) {
 	  if (cfg_skip_cfg_bookmarks) {
 	    /* system config seeds only a first run; the user's own file rules */
 	  } else if (addbookmark(linebuf) == 0) {
+	    cfg_bookmark_errors++;
 	    cfg_warn("Syntax error in %s line %d", configfile, line + 1);
 	  } else {
 	    cfg_bookmarks_from_cfg++;
@@ -760,7 +871,9 @@ signed int cfg_readconfig(char *configfile) {
 	  cfg_musicvolume = (int)strtol(value, (char **)NULL, 10);
 	  if (cfg_musicvolume < 0) cfg_musicvolume = 0;
 	  if (cfg_musicvolume > 128) cfg_musicvolume = 128;
-	} else if (strcmp(key, "termmode") == 0) {
+	} else if (strcmp(key, "language") == 0) {
+      cfg_language = !strcmp(value, "sv") ? 1 : !strcmp(value, "de") ? 2 : 0;
+    } else if (strcmp(key, "termmode") == 0) {
 	  if (strcmp(value, "ansi") == 0) {
 	    cfg_termmode = 1;
 	  } else if (strcmp(value, "petscii") == 0) {
@@ -805,7 +918,8 @@ signed int cfg_readconfig(char *configfile) {
 void cfg_writeconfig(char **data, char *configfile) {
   FILE *cfg;
 
-  if ((cfg = fopen(configfile, "w")) == NULL) {
+  char temp[1100];
+  if ((cfg = open_replacement(configfile, temp, sizeof temp)) == NULL) {
     return;
   }
 
@@ -813,7 +927,7 @@ void cfg_writeconfig(char **data, char *configfile) {
     fprintf(cfg, "%s\n", *data++);
   }
 
-  fclose(cfg);
+  finish_replacement(cfg, temp, configfile, 1);
 }
 
 /* Get the config file path */
@@ -821,7 +935,7 @@ static void cfg_get_config_path(char *out, size_t outsz) {
 #ifdef WINDOWS
   cfg_user_file(out, outsz, "cgterm.cfg");
 #else
-  snprintf(out, outsz, "%s/.cgtermrc", cfg_homedir);
+  cfg_user_file(out, outsz, "cgtermrc");
 #endif
 }
 
@@ -858,7 +972,7 @@ static void cfg_copy_mode(const char *original, FILE *out) {
 
 int cfg_save_setting(const char *key, const char *value) {
   char fname[512];
-  char tmpname[512];
+  char tmpname[560];
   char linebuf[1024];
   FILE *in, *out;
   int found = 0;
@@ -867,10 +981,9 @@ int cfg_save_setting(const char *key, const char *value) {
 
   cfg_get_config_path(fname, sizeof(fname));
   cfg_resolve_link(fname, sizeof(fname));
-  snprintf(tmpname, sizeof(tmpname), "%.*s.tmp", (int)sizeof(tmpname) - 5, fname);
-
   in = fopen(fname, "r");
-  out = fopen(tmpname, "w");
+  if (!in && errno != ENOENT) return 0;
+  out = open_replacement(fname, tmpname, sizeof(tmpname));
   if (!out) {
     if (in) fclose(in);   /* don't leak the input handle when temp open fails */
     return(0);
@@ -896,6 +1009,10 @@ int cfg_save_setting(const char *key, const char *value) {
       fputs(linebuf, out);
       if (linebuf[0]) ends_nl = (linebuf[strlen(linebuf) - 1] == '\n');
     }
+    if (ferror(in)) {
+      fclose(in);
+      return finish_replacement(out, tmpname, fname, 0);
+    }
     fclose(in);
   }
 
@@ -905,17 +1022,7 @@ int cfg_save_setting(const char *key, const char *value) {
     if (!ends_nl) fputc('\n', out);
     fprintf(out, "%s = %s\n", key, value);
   }
-  if (ferror(out) || fclose(out) != 0) {
-    /* disk full / I/O error: keep the original config untouched */
-    remove(tmpname);
-    return(0);
-  }
-
-  if (file_replace(tmpname, fname) != 0) {
-    remove(tmpname);   /* the original is still in place */
-    return(0);
-  }
-  return(1);
+  return finish_replacement(out, tmpname, fname, 1);
 }
 
 
@@ -936,7 +1043,7 @@ void cfg_user_file(char *out, size_t size, const char *name) {
 #ifdef WINDOWS
   snprintf(out, size, "%s\\%s", cfg_userdir ? cfg_userdir : ".", name);
 #else
-  snprintf(out, size, "%s/.%s", cfg_homedir ? cfg_homedir : ".", name);
+  snprintf(out, size, "%s/.%s", cfg_userdir ? cfg_userdir : ".", name);
 #endif
 }
 
@@ -948,6 +1055,10 @@ char *cfg_user_path(char *out, size_t size, const char *name) {
 
 
 void cfg_resolve_bookmarkfile(char *resolved, size_t size) {
+  if (cfg_signal_profile && !strcmp(cfg_bookmarkfile, "~/.cgterm-bookmarks")) {
+    cfg_user_file(resolved, size, "cgterm-bookmarks");
+    return;
+  }
 #ifdef WINDOWS
   if (!path_is_absolute(cfg_bookmarkfile) && cfg_bookmarkfile[0] != '~') {
     cfg_user_file(resolved, size, cfg_bookmarkfile);
@@ -976,7 +1087,7 @@ void cfg_resolve_bookmarkfile(char *resolved, size_t size) {
 
 void cfg_load_bookmarks(void) {
   FILE *bf;
-  char linebuf[256];
+  char linebuf[1024];
   char resolved[512];
 
   cfg_resolve_bookmarkfile(resolved, sizeof(resolved));
@@ -989,17 +1100,24 @@ void cfg_load_bookmarks(void) {
     if (linebuf[0] == '#' || strlen(linebuf) < 3) {
       continue;
     }
-    addbookmark(linebuf);
+    if (!strchr(linebuf, '\n') && !feof(bf)) {
+      int c;
+      while ((c = fgetc(bf)) != EOF && c != '\n') {}
+      continue;
+    }
+    if (cfg_numbookmarks < BOOKMARK_LIMIT && !addbookmark(linebuf))
+      cfg_warn("Ignoring invalid bookmark in %s", resolved);
   }
 
   fclose(bf);
 }
 
 
-void cfg_append_bookmark(const char *alias, const char *host, int port, int ansi) {
+int cfg_append_bookmark(const char *alias, const char *host, int port, int ansi) {
+  if ((unsigned)ansi >= PROFILE_COUNT) return 0;
   FILE *bf;
   char resolved[512];
-  char safe_alias[256];
+  char safe_alias[28];
   int i;
 
   /* The alias is written into a comma-separated record; a comma in it would
@@ -1012,31 +1130,114 @@ void cfg_append_bookmark(const char *alias, const char *host, int port, int ansi
 
   cfg_resolve_bookmarkfile(resolved, sizeof(resolved));
 
-  /* a last line without a newline must not be glued to the new record */
   {
-    int need_nl = 0;
+    int need_nl = 0, ok;
     FILE *rf = fopen(resolved, "rb");
-    if (rf != NULL) {
+    if (rf) {
       if (fseek(rf, -1L, SEEK_END) == 0) {
         int last = fgetc(rf);
-        need_nl = (last != EOF && last != '\n');
+        need_nl = last != EOF && last != '\n';
       }
       fclose(rf);
-    }
-    if (need_nl && (bf = fopen(resolved, "a")) != NULL) {
-      fputc('\n', bf);
-      fclose(bf);
-    }
+    } else if (errno != ENOENT) return 0;
+    bf = cfg_private_append(resolved);
+    if (!bf) return 0;
+    ok = fprintf(bf, "%sbookmark = %s, %s, %d%s%s\n", need_nl ? "\n" : "",
+                 safe_alias, host, port, ansi ? ", " : "", ansi ? profiles[ansi].token : "") >= 0;
+    return fclose(bf) == 0 && ok;
   }
+}
 
-  if ((bf = fopen(resolved, "a")) != NULL) {
-    if (ansi) {
-      fprintf(bf, "bookmark = %s, %s, %d, ansi\n", safe_alias, host, port);
-    } else {
-      fprintf(bf, "bookmark = %s, %s, %d\n", safe_alias, host, port);
-    }
-    fclose(bf);
+int cfg_write_bookmarks(void) {
+  char path[512], temp[560];
+  FILE *out;
+  int i;
+  cfg_resolve_bookmarkfile(path, sizeof(path));
+  cfg_resolve_link(path, sizeof(path));
+  out = open_replacement(path, temp, sizeof(temp));
+  if (!out) return 0;
+  cfg_copy_mode(path, out);
+  for (i = 0; i < cfg_numbookmarks; i++) {
+    int p = cfg_bookmark_termmode[i];
+    if ((unsigned)p >= PROFILE_COUNT) return finish_replacement(out, temp, path, 0);
+    int explicit = p || cfg_favorite[i];
+    fprintf(out, "bookmark = %s, %s, %d%s%s%s\n", cfg_bookmark_alias[i], cfg_bookmark_host[i],
+            cfg_bookmark_port[i], explicit ? ", " : "", explicit ? profiles[p].token : "",
+            cfg_favorite[i] ? ", favorite" : "");
   }
+  return finish_replacement(out, temp, path, 1);
+}
+
+/* A saved login belongs to the exact endpoint. Only the last alias can
+ * retire it. Check this again at commit time, after the confirmation UI. */
+int cfg_board_forgets_login(int index, const char *host, int port) {
+  if (index < 0 || index >= cfg_numbookmarks) return 0;
+  const char *old = cfg_bookmark_host[index];
+  int number = cfg_bookmark_port[index];
+  if (host && number == port && !strcmp(host, old)) return 0;
+  for (int i = 0; i < cfg_numbookmarks; ++i)
+    if (i != index && cfg_bookmark_port[i] == number && !strcmp(cfg_bookmark_host[i], old))
+      return 0;
+  return cfg_login_state(old, number) != LOGIN_NONE;
+}
+
+/* Index -1 adds a row. A null host removes it. Revert the in-memory list
+ * on a failed rewrite. Never delete a credential before a successful write. */
+int cfg_update_board(int index, const char *name, const char *host, int port, int ansi, int confirmed) {
+  if ((unsigned)ansi >= PROFILE_COUNT) return 0;
+  int n = cfg_numbookmarks, adding = index == -1;
+  if (adding) index = n;
+  if (index < 0 || index >= BOOKMARK_LIMIT || (!adding && index >= n)) return 0;
+  if (host && (!name || !validate_alias(name) || strlen(name) > 27 || strchr(name, ',') ||
+               !cfg_valid_host(host) || port < 1 || port > 65535)) return 0;
+  int retire = cfg_board_forgets_login(index, host, port);
+  if ((!host && (adding || !confirmed)) || (retire && !confirmed)) return 0;
+
+  char *names[MAX_BOOKMARKS], *hosts[MAX_BOOKMARKS];
+  int ports[MAX_BOOKMARKS], modes[MAX_BOOKMARKS];
+  unsigned char stars[MAX_BOOKMARKS];
+  memcpy(stars, cfg_favorite, sizeof stars);
+  memcpy(names, cfg_bookmark_alias, sizeof names);
+  memcpy(hosts, cfg_bookmark_host, sizeof hosts);
+  memcpy(ports, cfg_bookmark_port, sizeof ports);
+  memcpy(modes, cfg_bookmark_termmode, sizeof modes);
+  if (host) {
+    char *alias = strdup(name), *address = strdup(host);
+    if (!alias || !address) { free(alias); free(address); return 0; }
+    cfg_bookmark_alias[index] = alias;
+    cfg_bookmark_host[index] = address;
+    cfg_bookmark_port[index] = port;
+    cfg_bookmark_termmode[index] = ansi;
+    if (adding) { cfg_favorite[index]=0; ++cfg_numbookmarks; }
+  } else {
+    --cfg_numbookmarks;
+    for (int i = index; i < cfg_numbookmarks; ++i) {
+      cfg_bookmark_alias[i] = names[i+1];
+      cfg_bookmark_host[i] = hosts[i+1];
+      cfg_bookmark_port[i] = ports[i+1];
+      cfg_bookmark_termmode[i] = modes[i+1];
+      cfg_favorite[i] = stars[i+1];
+    }
+    cfg_bookmark_alias[n-1] = cfg_bookmark_host[n-1] = NULL;
+    cfg_bookmark_port[n-1] = cfg_bookmark_termmode[n-1] = cfg_favorite[n-1] = 0;
+  }
+  int written = cfg_write_bookmarks();
+  if (!written || (retire && !cfg_forget_login(hosts[index], ports[index]))) {
+    if (host) {
+      free(cfg_bookmark_alias[index]);
+      free(cfg_bookmark_host[index]);
+    }
+    memcpy(cfg_bookmark_alias, names, sizeof names);
+    memcpy(cfg_bookmark_host, hosts, sizeof hosts);
+    memcpy(cfg_bookmark_port, ports, sizeof ports);
+    memcpy(cfg_bookmark_termmode, modes, sizeof modes);
+    memcpy(cfg_favorite, stars, sizeof stars);
+    cfg_numbookmarks = n;
+    if (written && !cfg_write_bookmarks()) cfg_warn("Cannot restore board directory. Check file permissions.");
+    return 0;
+  }
+  if (!adding) { free(names[index]); free(hosts[index]); }
+  return 1;
 }
 
 void cfg_save_bookmark(char *alias, char *host, int port) {
@@ -1053,16 +1254,10 @@ static int cfg_bookmarkfile_has(const char *host, int port) {
   cfg_resolve_bookmarkfile(resolved, sizeof(resolved));
   if ((bf = fopen(resolved, "r")) == NULL) return 0;
   while (!found && fgets(line, sizeof(line), bf)) {
-    char *p = strchr(line, '='), *c1, *c2;
-    if (!p || (c1 = strchr(p, ',')) == NULL) continue;
-    c1++;
-    while (*c1 == ' ') c1++;
-    if ((c2 = strchr(c1, ',')) == NULL) continue;
-    {
-      size_t hl = (size_t)(c2 - c1);
-      while (hl && c1[hl - 1] == ' ') hl--;
-      if (hl == strlen(host) && strncmp(c1, host, hl) == 0 && strtol(c2 + 1, NULL, 10) == port) found = 1;
-    }
+    char *name, *address;
+    int number, mode;
+    if (parse_bookmark(line, &name, &address, &number, &mode, NULL) &&
+        !strcmp(host, address) && port == number) found = 1;
   }
   fclose(bf);
   return found;
@@ -1075,7 +1270,7 @@ static int cfg_bookmarkfile_has(const char *host, int port) {
  * once (skipping ones already there) and strip them from the config.
  * The in-memory list is cleared; the caller loads the bookmark file. */
 int cfg_migrate_bookmarks(const char *userconfig) {
-  int i, moved = 0;
+  int i, moved = 0, failed = cfg_bookmark_errors;
   FILE *in, *out;
   char tmpname[600], line[1024];
 
@@ -1084,9 +1279,10 @@ int cfg_migrate_bookmarks(const char *userconfig) {
   }
   for (i = 0; i < cfg_numbookmarks; i++) {
     if (cfg_bookmark_host[i] && !cfg_bookmarkfile_has(cfg_bookmark_host[i], cfg_bookmark_port[i])) {
-      cfg_append_bookmark(cfg_bookmark_alias[i] ? cfg_bookmark_alias[i] : cfg_bookmark_host[i],
-                          cfg_bookmark_host[i], cfg_bookmark_port[i], cfg_bookmark_termmode[i] == 1);
-      moved++;
+      if (cfg_append_bookmark(cfg_bookmark_alias[i] ? cfg_bookmark_alias[i] : cfg_bookmark_host[i],
+                              cfg_bookmark_host[i], cfg_bookmark_port[i], cfg_bookmark_termmode[i]))
+        moved++;
+      else failed = 1;
     }
     free(cfg_bookmark_alias[i]);
     free(cfg_bookmark_host[i]);
@@ -1095,26 +1291,33 @@ int cfg_migrate_bookmarks(const char *userconfig) {
   }
   cfg_numbookmarks = 0;
   cfg_bookmarks_from_cfg = 0;
+  cfg_bookmark_errors = 0;
 
-  /* strip the lines from the user config */
+  if (failed) {
+    cfg_warn("Bookmark migration incomplete. Original configuration retained.");
+    return moved;
+  }
+  /* Strip only valid, successfully migrated records from the config. */
   if (userconfig && (in = fopen(userconfig, "r")) != NULL) {
-    snprintf(tmpname, sizeof(tmpname), "%s.tmp", userconfig);
-    if ((out = fopen(tmpname, "w")) != NULL) {
+    if ((out = open_replacement(userconfig, tmpname, sizeof(tmpname))) != NULL) {
       int ok = 1;
       cfg_copy_mode(userconfig, out);
       while (fgets(line, sizeof(line), in)) {
         char *p = line;
         while (*p == ' ' || *p == '\t') p++;
-        if (strncmp(p, "bookmark", 8) == 0 && (p[8] == ' ' || p[8] == '=' || p[8] == '\t')) continue;
+        if (strncmp(p, "bookmark", 8) == 0 && (p[8] == ' ' || p[8] == '=' || p[8] == '\t')) {
+          char copy[1024], *alias, *address;
+          int number, mode;
+          snprintf(copy, sizeof(copy), "%s", p);
+          if (parse_bookmark(copy, &alias, &address, &number, &mode, NULL) &&
+              cfg_bookmarkfile_has(address, number)) continue;
+        }
         if (fputs(line, out) == EOF) ok = 0;
       }
-      if (fclose(out) != 0) ok = 0;
+      if (ferror(in)) ok = 0;
       fclose(in);
-      if (ok) {
-        if (file_replace(tmpname, userconfig) != 0) remove(tmpname);
-      } else {
-        remove(tmpname);
-      }
+      if (!finish_replacement(out, tmpname, userconfig, ok))
+        cfg_warn("Could not update the config after migrating bookmarks");
     } else {
       fclose(in);
     }
@@ -1133,90 +1336,42 @@ int cfg_migrate_bookmarks(const char *userconfig) {
  *   ...
  */
 
-static char notes_path[512];
-static int notes_path_inited = 0;
-
+static char notes_path[640];
 static void cfg_notes_path(void) {
-  if (!notes_path_inited) {
 #ifdef WINDOWS
-    cfg_user_file(notes_path, sizeof(notes_path), "cgterm-notes.cfg");
+  cfg_user_file(notes_path, sizeof(notes_path), "cgterm-notes.cfg");
 #else
-    cfg_user_file(notes_path, sizeof(notes_path), "cgterm-notes");
+  cfg_user_file(notes_path, sizeof(notes_path), "cgterm-notes");
 #endif
-    notes_path_inited = 1;
-  }
 }
 
-/* Read note for a given host:port. Returns static buffer or "" if none.
- * Note lines are stored with one leading space (see cfg_set_bookmark_note)
- * so a note line that itself starts with '[' is not read as a section
- * header; the space is stripped here (old files without it still load). */
-static char note_buf[2048];
-
-const char *cfg_get_bookmark_note(const char *host, int port) {
-  FILE *f;
-  char key[256], line[2048];
-  int found = 0;
-
-  cfg_notes_path();
-  note_buf[0] = 0;
-
-  snprintf(key, sizeof(key), "[%s:%d]", host, port);
-
-  if ((f = fopen(notes_path, "r")) == NULL) return note_buf;
-  cfg_make_private(f);   /* tighten a notes file written by an older version */
-
-  while (fgets(line, sizeof(line), f)) {
-    /* Strip trailing newline */
-    int len = strlen(line);
-    const char *text = line;
-    while (len > 0 && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = 0;
-
-    /* A section header is "[host:port]"; require the closing ']' so a note
-     * line beginning with '[' (from a pre-fix file) is not misread. */
-    if (line[0] == '[' && len > 0 && line[len-1] == ']') {
-      if (found) break;  /* hit next section, done */
-      if (strcmp(line, key) == 0) found = 1;
-    } else if (found) {
-      if (text[0] == ' ') text++;
-      if (strlen(note_buf) + strlen(text) + 2 < sizeof(note_buf)) {
-        if (note_buf[0]) strcat(note_buf, "\n");
-        strcat(note_buf, text);
-      }
-    }
+static FILE *open_notes(void) {
+#ifdef WINDOWS
+  return cfg_windows_file(notes_path, 0);
+#else
+  struct stat st;
+  int fd = open(notes_path, O_RDONLY | O_NOFOLLOW | O_NONBLOCK | O_CLOEXEC);
+  if (fd < 0) return NULL;
+  if (fstat(fd, &st) || !S_ISREG(st.st_mode) || st.st_uid != geteuid() ||
+      st.st_nlink != 1 || fchmod(fd, 0600)) {
+    close(fd);
+    errno = EACCES;
+    return NULL;
   }
-  fclose(f);
-  return note_buf;
+  FILE *f = fdopen(fd, "r");
+  if (!f) close(fd);
+  return f;
+#endif
 }
 
-
-const char *cfg_get_bookmark_login(const char *host, int port) {
-  static char login_buf[1024];
-  const char *note = cfg_get_bookmark_note(host, port);
-  const char *p = note;
-
-  login_buf[0] = 0;
-  while (p && *p) {
-    const char *eol = strchr(p, '\n');
-    size_t len = eol ? (size_t)(eol - p) : strlen(p);
-    if ((len > 6 && strncmp(p, "login=", 6) == 0) || (len > 6 && strncmp(p, "login:", 6) == 0)) {
-      size_t n = len - 6;
-      if (n >= sizeof(login_buf)) n = sizeof(login_buf) - 1;
-      memcpy(login_buf, p + 6, n);
-      login_buf[n] = 0;
-      break;
-    }
-    p = eol ? eol + 1 : NULL;
-  }
-  return login_buf;
-}
-
-
-/* Receive-speed limit. cfg_recvdelay is stored as milliseconds per character
+/* Values above 10000 select exact high baud presets. Legacy receive limits use ms per character
  * (one byte is pulled off the socket at most that often), but boards these days
  * fly by far too fast to read, so the Options panel presents it as an old-modem
  * baud rate instead (GitHub issue #3). 10 bits/byte (8N1) -> ms/char = 10000/baud. */
 const char *cfg_recvspeed_label(int ms) {
+  if (ms == 14400) return "14400 baud";
+  if (ms == 28800) return "28800 baud";
+  if (ms == 57600) return "57600 baud";
   if (ms <= 0)  return "unlimited";
   if (ms <= 1)  return "9600 baud";
   if (ms <= 4)  return "2400 baud";
@@ -1226,38 +1381,39 @@ const char *cfg_recvspeed_label(int ms) {
 }
 
 /* Next value when the user presses [R]: unlimited -> 2400 -> 1200 -> 300 ->
- * 9600 -> unlimited. Any off-preset value drops back to unlimited. */
+ * 9600 -> 14400 -> 28800 -> 57600 -> unlimited. Any off-preset value drops back to unlimited. */
 int cfg_recvspeed_next(int ms) {
   switch (ms) {
     case 0:  return 4;    /* unlimited -> 2400 baud */
     case 4:  return 8;    /* 2400 -> 1200 */
     case 8:  return 33;   /* 1200 -> 300 */
     case 33: return 1;    /* 300 -> 9600 */
-    case 1:  return 0;    /* 9600 -> unlimited */
+    case 1: return 14400;
+    case 14400: return 28800;
+    case 28800: return 57600;
+    case 57600: return 0;
     default: return 0;
   }
 }
 
 
 /* Save/overwrite note for a given host:port */
-void cfg_set_bookmark_note(const char *host, int port, const char *note) {
+static int write_note(const char *host, int port, const char *note) {
   FILE *f, *tmp;
-  char key[256], line[2048];   /* as long as the reader's: a login script is one long line */
-  char tmppath[520];
+  char key[272], line[2048];   /* as long as the reader's: a login script is one long line */
+  char tmppath[680];
   int skipping = 0;
   int line_start = 1;   /* this piece begins a physical line */
   int ends_nl = 1;
 
   cfg_notes_path();
   snprintf(key, sizeof(key), "[%s:%d]", host, port);
-  snprintf(tmppath, sizeof(tmppath), "%s.tmp", notes_path);
+  tmp = open_replacement(notes_path, tmppath, sizeof(tmppath));
+  if (!tmp) return 0;
 
-  tmp = fopen(tmppath, "w");
-  cfg_make_private(tmp);   /* login= lines are credentials */
-  if (!tmp) return;
-
-  /* Copy existing notes, skipping the one we're replacing */
-  f = fopen(notes_path, "r");
+  /* Copy existing notes, skipping the one we're replacing. */
+  f = open_notes();
+  if (!f && errno != ENOENT) return finish_replacement(tmp, tmppath, notes_path, 0);
   if (f) {
     while (fgets(line, sizeof(line), f)) {
       int is_hdr = 0;
@@ -1284,8 +1440,13 @@ void cfg_set_bookmark_note(const char *host, int port, const char *note) {
         if (line[0]) ends_nl = (line[strlen(line) - 1] == '\n');
       }
     }
+    if (ferror(f)) {
+      fclose(f);
+      return finish_replacement(tmp, tmppath, notes_path, 0);
+    }
     fclose(f);
   }
+  secret_clear(line, sizeof line);
   /* never glue a new section onto a last line that has no newline: that
    * turned "s:password" into "s:password[other.board:23]" */
   if (!ends_nl) fputc('\n', tmp);
@@ -1302,17 +1463,241 @@ void cfg_set_bookmark_note(const char *host, int port, const char *note) {
     }
   }
 
-  if (ferror(tmp) || fclose(tmp) != 0) {
-    /* disk full / I/O error: keep the original notes file untouched rather
-     * than renaming a truncated temp over it (losing every note). */
-    remove(tmppath);
-    return;
-  }
-  if (file_replace(tmppath, notes_path) != 0) {
-    remove(tmppath);   /* the old notes file is still in place */
-  }
+  return finish_replacement(tmp, tmppath, notes_path, 1);
 }
 
+
+/* A reference, not a script, is persisted in the note. Binding it to the
+ * exact endpoint (including transport) prevents copying a reference to
+ * another board. Never expose a legacy login line in the notes editor. */
+typedef struct {
+  char note[2048], legacy[LOGIN_SIZE], id[VAULT_ID_LEN + 1];
+  int state;
+} Note;
+
+static int parse_note_line(Note *n, const char *line, int allow_ref) {
+  const char *p = line;
+  while (*p == ' ' || *p == '\t') p++;
+  if (!strncmp(p, "login-ref=", 10) || !strncmp(p, "login-held=", 11)) {
+    int held = p[6] == 'h';
+    p += held ? 11 : 10;
+    if (!allow_ref || n->state || strlen(p) != VAULT_ID_LEN ||
+        strspn(p, "0123456789abcdef") != VAULT_ID_LEN) return 0;
+    strcpy(n->id, p);
+    n->state = held ? LOGIN_HELD : LOGIN_SAVED;
+  } else if (!strncmp(p, "login=", 6) || !strncmp(p, "login:", 6)) {
+    p += 6;
+    if (!*p) return 1;
+    if (n->state || strlen(p) >= sizeof n->legacy) return 0;
+    strcpy(n->legacy, p);
+    n->state = LOGIN_LEGACY;
+  } else {
+    size_t used = strlen(n->note);
+    if (used + strlen(line) + !!used >= sizeof n->note) return 0;
+    if (used) n->note[used++] = '\n';
+    strcpy(n->note + used, line);
+  }
+  return 1;
+}
+
+static int read_note(const char *host, int port, Note *n) {
+  char key[272], line[2050];
+  int found = 0, inside = 0, ok = 1;
+  memset(n, 0, sizeof *n);
+  if (!cfg_valid_host(host) || port < 1 || port > 65535) return LOGIN_ERROR;
+  cfg_notes_path();
+  FILE *f = open_notes();
+  if (!f) return errno == ENOENT ? LOGIN_NONE : LOGIN_ERROR;
+  snprintf(key, sizeof key, "[%s:%d]", host, port);
+  while (fgets(line, sizeof line, f)) {
+    size_t len = strlen(line);
+    if (!len || (line[len-1] != '\n' && !feof(f))) { ok = 0; break; }
+    while (len && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = 0;
+    if (len && line[0] == '[' && line[len-1] == ']') {
+      inside = !strcmp(line, key);
+      if (inside && found++) { ok = 0; break; }
+    } else if (inside && !parse_note_line(n, line + (line[0] == ' '), 1)) {
+      ok = 0;
+      break;
+    }
+  }
+  if (ferror(f)) ok = 0;
+  fclose(f);
+  secret_clear(line, sizeof line);
+  if (!ok) { secret_clear(n, sizeof *n); return LOGIN_ERROR; }
+  return n->state;
+}
+
+static void login_account(char *account, const char *host, int port, const char *id) {
+  snprintf(account, 384, "CGTerm/%s/[%s]:%d/%s", cfg_signal_profile ? "Signal" : "Classic",
+           host, port, id);
+}
+
+const char *cfg_get_bookmark_note(const char *host, int port) {
+  static char visible[2048];
+  Note n;
+  read_note(host, port, &n);
+  strcpy(visible, n.note);
+  secret_clear(&n, sizeof n);
+  return visible;
+}
+
+int cfg_login_state(const char *host, int port) {
+  Note n;
+  int state = read_note(host, port, &n);
+  secret_clear(&n, sizeof n);
+  return state;
+}
+
+int cfg_load_login(const char *host, int port, char *out) {
+  Note n;
+  char account[384];
+  int ok = 0;
+  secret_clear(out, LOGIN_SIZE);
+  if (read_note(host, port, &n) == LOGIN_SAVED) {
+    login_account(account, host, port, n.id);
+    ok = vault_get(account, out);
+  }
+  secret_clear(&n, sizeof n);
+  return ok;
+}
+
+static int write_reference(const char *host, int port, const char *text, const char *id, int held) {
+  char data[2120];
+  if (!*id) return write_note(host, port, text);
+  snprintf(data, sizeof data, "%s%s%s%s", text, *text ? "\n" : "", held ? "login-held=" : "login-ref=", id);
+  return write_note(host, port, data);
+}
+
+/* Read back the newly stored value before replacing any old script.
+ * A failed vault operation leaves the original section untouched. */
+static int replace_login(const char *host, int port, const Note *old,
+                         const char *text, const char *script, int held) {
+  char id[VAULT_ID_LEN+1], account[384], check[LOGIN_SIZE] = {0};
+  if (!script || !*script || strlen(script) >= LOGIN_SIZE || strpbrk(script, "\r\n") ||
+      !vault_new_id(id)) return 0;
+  login_account(account, host, port, id);
+  if (!vault_put(account, script)) return 0;
+  int verified = vault_get(account, check) && !strcmp(check, script);
+  secret_clear(check, sizeof check);
+  if (!verified || !write_reference(host, port, text, id, held)) {
+    if (!vault_remove(account)) cfg_warn("Could not remove unused login from OS storage.");
+    return 0;
+  }
+  if (old->state == LOGIN_SAVED || old->state == LOGIN_HELD) {
+    login_account(account, host, port, old->id);
+    if (!vault_remove(account)) cfg_warn("Login replaced. Remove old entry from OS storage.");
+  }
+  return 1;
+}
+
+int cfg_store_login(const char *host, int port, const char *script) {
+  Note n;
+  int ok = read_note(host, port, &n) >= 0 && replace_login(host, port, &n, n.note, script, 0);
+  secret_clear(&n, sizeof n);
+  return ok;
+}
+
+int cfg_migrate_login(const char *host, int port) {
+  Note n;
+  int state = read_note(host, port, &n);
+  int ok = state >= 0;
+  if (state == LOGIN_LEGACY)
+    ok = replace_login(host, port, &n, n.note, n.legacy, cfg_find_bookmark(host, port) < 0);
+  else if (state == LOGIN_HELD)
+    ok = cfg_find_bookmark(host, port) >= 0 && write_reference(host, port, n.note, n.id, 0);
+  secret_clear(&n, sizeof n);
+  return ok;
+}
+
+/* Old releases left login lines behind when a bookmark was removed.
+ * Walk the notes themselves, including those addresses. Keep orphaned
+ * logins disabled until the user explicitly enables one in Notes. */
+int cfg_migrate_logins(void) {
+  struct { char host[256]; int port; } pending[128];
+  size_t count = 0;
+  char line[2050], host[256] = "";
+  int port = 0, ok = 1;
+  cfg_notes_path();
+  FILE *f = open_notes();
+  if (!f) return errno == ENOENT;
+  while (fgets(line, sizeof line, f)) {
+    size_t len = strlen(line);
+    if (!len || (line[len-1] != '\n' && !feof(f))) { ok = 0; break; }
+    while (len && (line[len-1] == '\n' || line[len-1] == '\r')) line[--len] = 0;
+    if (len >= 2 && line[0] == '[' && line[len-1] == ']') {
+      line[len-1] = 0;
+      char *colon = strrchr(line, ':');
+      port = 0;
+      if (colon) {
+        *colon++ = 0;
+        if (cfg_valid_host(line + 1)) {
+          strcpy(host, line + 1);
+          port = cfg_parse_port(colon);
+        }
+      }
+      continue;
+    }
+    const char *p = line + strspn(line, " \t");
+    if (strncmp(p, "login=", 6) && strncmp(p, "login:", 6)) continue;
+    if (!p[6]) continue;
+    if (!port || count == sizeof pending / sizeof *pending) { ok = 0; break; }
+    strcpy(pending[count].host, host);
+    pending[count++].port = port;
+  }
+  if (ferror(f)) ok = 0;
+  fclose(f);
+  secret_clear(line, sizeof line);
+  for (size_t i = 0; i < count; i++) {
+    if (cfg_login_state(pending[i].host, pending[i].port) != LOGIN_LEGACY ||
+        !cfg_migrate_login(pending[i].host, pending[i].port)) {
+      ok = 0;
+      break;
+    }
+  }
+  if (!ok) cfg_warn("Check Auto-login. Unmigrated logins may remain in plaintext and are disabled.");
+  return ok;
+}
+
+int cfg_forget_login(const char *host, int port) {
+  Note n;
+  char account[384];
+  int state = read_note(host, port, &n);
+  int ok = state >= 0;
+  if (state == LOGIN_SAVED || state == LOGIN_HELD) {
+    login_account(account, host, port, n.id);
+    ok = vault_remove(account);
+  }
+  if (ok && state != LOGIN_NONE) ok = write_note(host, port, n.note);
+  secret_clear(&n, sizeof n);
+  return ok;
+}
+
+int cfg_set_bookmark_note(const char *host, int port, const char *note) {
+  Note old, next = {0};
+  char text[2048];
+  int ok = 0;
+  if (read_note(host, port, &old) < 0 || !note || strlen(note) >= sizeof text || strchr(note,'\r'))
+    goto finish;
+  strcpy(text, note);
+  for (char *p = text; p; ) {
+    char *end = strchr(p, '\n');
+    if (end) *end++ = 0;
+    if (!parse_note_line(&next, p, 0)) goto finish;
+    p = end;
+  }
+  if (next.state == LOGIN_LEGACY)
+    ok = replace_login(host, port, &old, next.note, next.legacy, 0);
+  else if (old.state == LOGIN_LEGACY)
+    ok = replace_login(host, port, &old, next.note, old.legacy, 0);
+  else
+    ok = write_reference(host, port, next.note, old.id, old.state == LOGIN_HELD);
+finish:
+  secret_clear(text, sizeof text);
+  secret_clear(&old, sizeof old);
+  secret_clear(&next, sizeof next);
+  return ok;
+}
 
 void cfg_log_connection(const char *host, int port) {
   FILE *hf;
@@ -1353,20 +1738,14 @@ void cfg_log_connection(const char *host, int port) {
       if (in != NULL && buf != NULL && fseek(in, -131072L, SEEK_END) == 0) {
         size_t got = fread(buf, 1, 131072, in);
         char *start = memchr(buf, '\n', got);
-        char tmpname[530];
+        char tmpname[560];
         FILE *out;
-        snprintf(tmpname, sizeof(tmpname), "%.*s.tmp", (int)sizeof(tmpname) - 5, fname);
-        if (start != NULL && (out = fopen(tmpname, "wb")) != NULL) {
+        if (start && !ferror(in) && (out = open_replacement(fname, tmpname, sizeof(tmpname)))) {
           size_t keep = got - (size_t)(start + 1 - buf);
-          cfg_make_private(out);
           int wrote = (fwrite(start + 1, 1, keep, out) == keep);
-          if (fclose(out) == 0 && wrote) {
-            fclose(in);
-            in = NULL;
-            if (file_replace(tmpname, fname) != 0) remove(tmpname);
-          } else {
-            remove(tmpname);
-          }
+          fclose(in);
+          in = NULL;
+          finish_replacement(out, tmpname, fname, wrote);
         }
       }
       if (in != NULL) fclose(in);
@@ -1374,8 +1753,7 @@ void cfg_log_connection(const char *host, int port) {
     }
   }
 
-  if (tm_info && (hf = fopen(fname, "a")) != NULL) {
-    cfg_make_private(hf);
+  if (tm_info && (hf = cfg_private_append(fname)) != NULL) {
     fprintf(hf, "%04d-%02d-%02d %02d:%02d:%02d  %s:%d\n",
             tm_info->tm_year + 1900, tm_info->tm_mon + 1, tm_info->tm_mday,
             tm_info->tm_hour, tm_info->tm_min, tm_info->tm_sec,
@@ -1412,7 +1790,7 @@ int cfg_read_history(CfgHistoryEntry *entries, int max) {
    * history list once the file grew past that. */
   while (fgets(line, sizeof(line), hf)) {
     char *sep, *colon;
-    CfgHistoryEntry *e = &all[n % cap];
+    CfgHistoryEntry entry, *e = &entry;
     size_t len = strlen(line);
     while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
     if (len < 22) continue;
@@ -1424,11 +1802,13 @@ int cfg_read_history(CfgHistoryEntry *entries, int max) {
     e->when[19] = 0;
     {
       size_t hl = (size_t)(colon - sep);
-      if (hl >= sizeof(e->host)) hl = sizeof(e->host) - 1;
+      if (hl >= sizeof(e->host)) continue;
       memcpy(e->host, sep, hl);
       e->host[hl] = 0;
     }
-    e->port = (int)strtol(colon + 1, NULL, 10);
+    e->port = cfg_parse_port(colon + 1);
+    if (!e->port || !cfg_valid_host(e->host)) continue;
+    all[n % cap] = entry;
     n++;
   }
   fclose(hf);

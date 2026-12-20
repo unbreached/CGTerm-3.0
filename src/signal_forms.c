@@ -1,0 +1,2148 @@
+/* Local Signal dialogs. Input is consumed here, never by the terminal. */
+#include <stdio.h>
+#include <stdlib.h>
+#include <math.h>
+#include "modem.h"
+#include "vice.h"
+#include "ultimate.h"
+#include "radio.h"
+#include "music.h"
+#include <string.h>
+#include <sys/stat.h>
+#include <SDL.h>
+#include "signal_forms.h"
+#include "config.h"
+#include "signal_draw.h"
+#include "signal_scene.h"
+#include "gfx.h"
+#include "clipboard.h"
+#include "macro.h"
+#include "net.h"
+#include "version.h"
+#include "paths.h"
+#include "menu.h"
+#include "keyboard.h"
+#include "ui.h"
+#include "diskimage.h"
+#include "dir.h"
+#include "fileselector.h"
+
+#define T(en, sv, de) (cfg_language == 1 ? (sv) : cfg_language == 2 ? (de) : (en))
+#define L(x, y, s, n, f, c) label(x, y, s, n, f, c, 810 - (x))
+enum { GO_BACK = 1, SAVE, REMOVE, FIRST = 10, PET = 30, ANSI, NOTES };
+typedef struct {
+  int id, x, y, w, h;
+} Area;
+static Area areas[32];
+static int used, hover;
+static int area(int id, int x, int y, int w, int h) {
+  if (used < (int)(sizeof areas / sizeof *areas)) areas[used++] = (Area){id, x, y, w, h};
+  return id == hover;
+}
+static int start_dialog(const char *title, int wide) {
+  SDL_Surface *s = SDL_GetVideoSurface();
+  if (!s || !paint_begin(s->w, s->h, 0)) return 0;
+  used = 0;
+  scene_backdrop(1);
+  logo(wide ? 60 : 148, 39);
+  scene_title(wide ? 116 : 204, 51, title, wide ? 510 : 526, MINT);
+  right(wide ? 900 : 810, 51, "Esc", 14, MONO, DIM);
+  if (wide)
+    panel(60, 84, 840, 430, 5, EDGE, PANEL);
+  else
+    panel(146, 98, 668, 407, 13, EDGE, PANEL);
+  return 1;
+}
+static int start(const char *title) { return start_dialog(title, 0); }
+static void button(int id, int x, int w, const char *s, Uint32 fill) {
+  int hot = area(id, x, 579, w, 46);
+  panel(x, 579, w, 46, 8, hot ? INK : fill == SUBTLE ? EDGE : fill, fill);
+  label(x + (w - measure(s, 16, BOLD)) / 2, 602, s, 16, BOLD, fill == SUBTLE ? INK : BLACK, w - 4);
+}
+static void buttons(const char *msg, const char *save, int danger) {
+  if (msg) label(150, 540, msg, 15, UI, danger ? RED : DIM, 660);
+  button(GO_BACK, 150, 144, T("Back", "Tillbaka", "Zurück"), SUBTLE);
+  if (save) button(SAVE, 580, 230, save, danger ? RED : ACCENT);
+}
+static int form_event(SDL_keysym *key, int animate) {
+  SDL_Event ev;
+  SDL_Surface *s = SDL_GetVideoSurface();
+  paint_end(s, 0);
+  memset(key, 0, sizeof *key);
+  for (;;) {
+    if (animate) {
+      if (!SDL_PollEvent(&ev)) {
+        SDL_Delay(32);
+        return 0;
+      }
+    } else if (!SDL_WaitEvent(&ev))
+      return GO_BACK;
+    if (ev.type == SDL_QUIT) {
+      SDL_PushEvent(&ev);
+      return GO_BACK;
+    }
+    if (ev.type == SDL_VIDEORESIZE) {
+      gfx_handle_resize(ev.resize.w, ev.resize.h);
+      return 0;
+    }
+    if (ev.type == SDL_VIDEOEXPOSE) return 0;
+    if (ev.type == SDL_KEYDOWN) {
+      *key = ev.key.keysym;
+      if (key->sym == SDLK_ESCAPE) return GO_BACK;
+      if (key->sym == SDLK_RETURN || key->sym == SDLK_KP_ENTER) return SAVE;
+      return 0;
+    }
+    if (ev.type == SDL_MOUSEBUTTONDOWN && (ev.button.button == 4 || ev.button.button == 5)) {
+      key->sym = ev.button.button == 4 ? SDLK_UP : SDLK_DOWN;
+      return 0;
+    }
+    int move = ev.type == SDL_MOUSEMOTION;
+    if (!move && (ev.type != SDL_MOUSEBUTTONDOWN || ev.button.button != SDL_BUTTON_LEFT)) continue;
+    int x = (move ? ev.motion.x : ev.button.x) * 960 / s->w;
+    int y = (move ? ev.motion.y : ev.button.y) * 672 / s->h;
+    int id = 0;
+    for (int i = 0; i < used; i++) {
+      Area a = areas[i];
+      if (x >= a.x && x < a.x + a.w && y >= a.y && y < a.y + a.h) id = a.id;
+    }
+    if (move && hover == id) continue;
+    hover = id;
+    return move ? 0 : id;
+  }
+}
+
+static int read_event(SDL_keysym *key) { return form_event(key, 0); }
+
+/* Cursor positions are UTF-8 byte offsets, always on character boundaries. */
+static size_t prev_char(const char *s, size_t pos) {
+  if (pos) --pos;
+  while (pos && (s[pos] & 0xc0) == 0x80)
+    --pos;
+  return pos;
+}
+static size_t next_char(const char *s, size_t pos) {
+  if (s[pos]) ++pos;
+  while ((s[pos] & 0xc0) == 0x80)
+    ++pos;
+  return pos;
+}
+static int type_text(SDL_keysym key, char *s, size_t size, size_t *cursor) {
+  size_t end = strlen(s), pos = *cursor;
+  int ctrl = key.mod & (KMOD_CTRL | KMOD_META);
+  if (ctrl && (key.sym == SDLK_u || key.sym == SDLK_a)) {
+    if (key.sym == SDLK_u) s[0] = 0;
+    pos = 0;
+  } else if (key.sym == SDLK_HOME)
+    pos = 0;
+  else if (key.sym == SDLK_END)
+    pos = end;
+  else if (key.sym == SDLK_LEFT)
+    pos = prev_char(s, pos);
+  else if (key.sym == SDLK_RIGHT)
+    pos = next_char(s, pos);
+  else if (key.sym == SDLK_BACKSPACE && pos) {
+    size_t before = prev_char(s, pos);
+    memmove(s + before, s + pos, end - pos + 1);
+    pos = before;
+  } else if (key.sym == SDLK_DELETE && pos < end) {
+    size_t after = next_char(s, pos);
+    memmove(s + pos, s + after, end - after + 1);
+  } else {
+    char input[2050] = {0};
+    unsigned u = key.unicode;
+    if (ctrl && key.sym == SDLK_v) {
+      if (clipboard_get_field(input, sizeof input) < 0) {
+        secret_clear(input, sizeof input);
+        return 0;
+      }
+    } else if (!ctrl && u >= 32 && u < 127)
+      input[0] = (char)u;
+    else if (!ctrl && u >= 160 && u <= 255) {
+      input[0] = (char)(0xc0 | (u >> 6));
+      input[1] = (char)(0x80 | (u & 63));
+    } else if (!ctrl && size == 2048 && u == '\n')
+      input[0] = '\n';
+    size_t n = strlen(input);
+    if (n + end >= size) {
+      secret_clear(input, sizeof input);
+      return 0;
+    }
+    memmove(s + pos + n, s + pos, end - pos + 1);
+    memcpy(s + pos, input, n);
+    secret_clear(input, sizeof input);
+    pos += n;
+  }
+  *cursor = pos;
+  return 1;
+}
+static void field(int id, int x, int y, int w, const char *title, char *s, int active, size_t pos) {
+  int hot = area(id, x, y, w, 44);
+  L(x, y - 18, title, 15, UI, active ? ACCENT : DIM);
+  panel(x, y, w, 44, 7, active ? ACCENT : hot ? DIM : EDGE, BASE);
+  size_t left = 0;
+  int caret = 0;
+  if (active) {
+    char c = s[pos];
+    s[pos] = 0;
+    while (left < pos && measure(s + left, 16, MONO) > w - 34)
+      left = next_char(s, left);
+    caret = measure(s + left, 16, MONO);
+    s[pos] = c;
+  }
+  label(x + 12, y + 22, s + left, 16, MONO, INK, w - 24);
+  if (active) rect(x + 12 + caret, y + 12, 2, 20, 0, ACCENT);
+}
+static const char *invalid(void) {
+  return T("Check the value and length.", "Kontrollera värde och längd.", "Wert und Länge prüfen.");
+}
+void signal_notes(const char *name, const char *host, int port) {
+  char text[2048];
+  snprintf(text, sizeof text, "%s", cfg_get_bookmark_note(host, port));
+  size_t pos = strlen(text);
+  const char *error = NULL;
+  while (start(T("Board notes", "Anteckningar", "Notizen"))) {
+    label(174, 134, name, 20, BOLD, ACCENT, 610);
+    rect(173, 167, 614, 305, 7, BASE);
+    size_t lines[2049], n = 0, focus = 0;
+    for (size_t i = 0;;) {
+      lines[n] = i;
+      if (i <= pos) focus = n;
+      n++;
+      int width = 0;
+      while (text[i] && text[i] != '\n' && width++ < 56)
+        i = next_char(text, i);
+      if (!text[i]) break;
+      if (text[i] == '\n') i++;
+    }
+    for (size_t i = focus > 10 ? focus - 10 : 0, row = 0; i < n && row < 11; i++, row++) {
+      size_t a = lines[i], b = i + 1 < n ? lines[i + 1] : strlen(text);
+      if (b > a && text[b - 1] == '\n') --b;
+      char last = text[b];
+      text[b] = 0;
+      int y = 192 + (int)row * 25;
+      label(188, y, text + a, 16, MONO, INK, 580);
+      if (i == focus) {
+        char c = text[pos];
+        text[pos] = 0;
+        rect(188 + measure(text + a, 16, MONO), y - 10, 2, 20, 0, ACCENT);
+        text[pos] = c;
+      }
+      text[b] = last;
+    }
+    buttons(error ? error
+                  : T("Local notes only. Use F9 for passwords. Ctrl+Enter saves.",
+                      "Lokala anteckningar. F9 för lösenord. Ctrl+Enter sparar.",
+                      "Lokale Notizen. F9 für Passwörter. Strg+Enter speichert."),
+            T("Save notes", "Spara", "Speichern"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE && k.sym && !(k.mod & (KMOD_CTRL | KMOD_META))) {
+      k.unicode = '\n';
+      id = 0;
+    }
+    if (id == SAVE) {
+      int safe = 1;
+      for (char *p = text; p;) {
+        p += strspn(p, " \t");
+        if (!strncmp(p, "login=", 6) || !strncmp(p, "login:", 6) || !strncmp(p, "login-ref=", 10) ||
+            !strncmp(p, "login-held=", 11))
+          safe = 0;
+        p = strchr(p, '\n');
+        if (p) ++p;
+      }
+      if (safe && cfg_set_bookmark_note(host, port, text)) break;
+      error = T("Notes could not be saved. Set logins with F9.", "Kunde inte spara. F9 för inloggning.",
+                "Speichern fehlgeschlagen. Login mit F9 einrichten.");
+    } else if (k.sym == SDLK_UP && focus)
+      pos = lines[focus - 1];
+    else if (k.sym == SDLK_DOWN && focus + 1 < n)
+      pos = lines[focus + 1];
+    else if (k.sym)
+      error = type_text(k, text, sizeof text, &pos) ? NULL : invalid();
+  }
+  secret_clear(text, sizeof text);
+}
+
+static int next_profile(int current, int delta) {
+  int platform = profiles[current].platform;
+  do
+    current = (current + PROFILE_COUNT + delta) % PROFILE_COUNT;
+  while (profiles[current].platform != platform);
+  return current;
+}
+int signal_board_form(int index, const char *name, const char *host, int port, int mode, int remove) {
+  enum { PLATFORM_FIRST = 50, PREV_FACE = 54, NEXT_FACE };
+
+  if ((unsigned)mode >= PROFILE_COUNT) mode = C64_ROM;
+  char alias[28] = {0}, address[256] = {0}, number[6] = {0};
+  int existing = index >= 0 && index < cfg_numbookmarks;
+  if (!existing && remove) return -1;
+  if (name && strlen(name) < sizeof alias) strcpy(alias, name);
+  if (host) snprintf(address, sizeof address, "%s", host);
+  snprintf(number, sizeof number, "%u", port > 0 && port <= 65535 ? (unsigned)port : 6400u);
+  char *values[] = {alias, address, number};
+  size_t limits[] = {sizeof alias, sizeof address, sizeof number};
+  int focus = 0, confirm = remove ? REMOVE : 0;
+  size_t pos = strlen(alias);
+  const char *error = NULL;
+  const char *title = existing ? T("Edit board", "Ändra BBS", "Board bearbeiten")
+                               : T("Add board", "Lägg till BBS", "Board hinzufügen");
+  while (start(title)) {
+    field(FIRST, 174, 157, 612, T("Board name", "Namn", "Name"), alias, focus == 0 && !confirm, pos);
+    field(FIRST + 1, 174, 250, 456,
+          T("Host or IP address", "Värd eller IP-adress", "Host oder IP-Adresse"), address,
+          focus == 1 && !confirm, pos);
+    field(FIRST + 2, 646, 250, 140, "Port", number, focus == 2 && !confirm, pos);
+    L(174, 324,
+      T("Use tls:// before the host for direct TLS.", "Skriv tls:// före värdnamnet för TLS.",
+        "Für direktes TLS vor dem Host tls:// eingeben."),
+      14, UI, DIM);
+    const DisplayProfile *p = &profiles[mode];
+    for (int i = 0; i < 4; i++) {
+      int x = 174 + i * 155, hot = area(PLATFORM_FIRST + i, x, 348, 147, 37);
+      int active = p->platform == i;
+      panel(x, 348, 147, 37, 6, active ? ACCENT : hot ? MINT : EDGE, active ? SELECTED : BASE);
+      const char *name = platform_names[i];
+      L(x + 73 - measure(name, 16, BOLD) / 2, 366, name, 16, BOLD, active ? ACCENT : INK);
+    }
+    int w = existing ? 467 : 612;
+    int prev = area(PREV_FACE, 174, 398, 41, 87), next = area(NEXT_FACE, 215, 398, w - 41, 87);
+    panel(174, 398, w, 87, 7, focus == 3 ? ACCENT : prev || next ? MINT : EDGE, BASE);
+    icon(184, 431, BACK, prev ? INK : ACCENT);
+    icon(174 + w - 31, 431, ARROW, next ? INK : ACCENT);
+    label(220, 422, p->name, 17, BOLD, INK, w - 92);
+    char desc[96];
+    snprintf(desc, sizeof desc, "%s %dx%d  /  %dx%d  /  %s", p->face, p->width, p->height, p->columns,
+             p->rows, profile_encoding(mode));
+    label(220, 458, desc, 13, MONO, MINT, w - 92);
+    if (existing && !confirm) {
+      int hot = area(NOTES, 652, 398, 134, 87);
+      panel(652, 398, 134, 87, 6, hot ? ACCENT : EDGE, SUBTLE);
+      L(668, 423, T("Notes", "Anteckningar", "Notizen"), 15, UI, INK);
+      L(668, 458, "F6", 14, MONO, ACCENT);
+      button(REMOVE, 329, 182, T("Remove board", "Ta bort BBS", "Board entfernen"), SUBTLE);
+    }
+    const char *hint =
+        error ? error
+        : confirm == REMOVE
+            ? (cfg_board_forgets_login(index, NULL, 0)
+                   ? T("Remove this board and its saved login?", "Ta bort BBS och sparad inloggning?",
+                       "Board und Login entfernen?")
+                   : T("Remove this board from your directory?", "Ta bort från Sparade?",
+                       "Aus gespeicherten Boards entfernen?"))
+        : confirm ? T("Changing the address removes the previous login. Continue?",
+                      "Adressbytet tar bort tidigare inloggning. Fortsätta?",
+                      "Neue Adresse löscht den bisherigen Login. Fortfahren?")
+                  : T("Tab to profile. Space changes platform. Left / right changes font.",
+                      "Tab till profil. Mellanslag byter plattform. Piltangenter byter typsnitt.",
+                      "Tab zum Profil. Leertaste wechselt Plattform. Pfeile ändern Schrift.");
+    buttons(hint,
+            confirm ? T("Confirm", "Bekräfta", "Bestätigen")
+                    : T("Save board", "Spara BBS", "Board speichern"),
+            !!confirm);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) {
+      if (!confirm || remove) break;
+      confirm = 0;
+      continue;
+    }
+    if (confirm && id != SAVE) continue;
+    if (k.sym || id) error = NULL;
+    if (id == REMOVE || (existing && k.sym == SDLK_DELETE && (k.mod & (KMOD_CTRL | KMOD_META)))) {
+      confirm = REMOVE;
+    } else if (id == NOTES || (existing && k.sym == SDLK_F6))
+      signal_notes(cfg_bookmark_alias[index], cfg_bookmark_host[index], cfg_bookmark_port[index]);
+    else if (id == SAVE) {
+      int deleting = confirm == REMOVE, p = cfg_parse_port(number);
+      int n = cfg_numbookmarks;
+      if (!deleting) {
+        if (!alias[0] || *alias == ' ' || alias[strlen(alias) - 1] == ' ' || strchr(alias, ',')) {
+          error = T("Enter a name without commas or outer spaces.",
+                    "Ange namn utan kommatecken eller yttre mellanslag.",
+                    "Name ohne Kommas oder äußere Leerzeichen eingeben.");
+          focus = 0;
+          pos = strlen(alias);
+          continue;
+        }
+        const char *raw = !strncmp(address, "tls://", 6) ? address + 6 : address;
+        if (!cfg_valid_host(address) || (strchr(raw, ':') && strchr(raw, ':') == strrchr(raw, ':')) ||
+            !p) {
+          error =
+              T("Check the host and separate port (1–65535).", "Kontrollera värd och port (1–65535).",
+                "Host und separaten Port prüfen (1–65535).");
+          focus = p ? 1 : 2;
+          pos = strlen(values[focus]);
+          continue;
+        }
+        if (!existing && n >= BOOKMARK_LIMIT) {
+          error = T("Directory full.", "Katalogen är full.", "Verzeichnis voll.");
+          continue;
+        }
+        if (!confirm && cfg_board_forgets_login(index, address, p)) {
+          confirm = SAVE;
+          continue;
+        }
+      }
+      if (cfg_update_board(index, alias, deleting ? NULL : address, p, mode, !!confirm))
+        return deleting ? -2 : existing ? index : n;
+      error = T("Change failed. Check folder permissions and keyring.",
+                "Kontrollera behörigheter och nyckelring.", "Berechtigungen und Schlüsselbund prüfen.");
+      confirm = 0;
+    } else if (id >= PLATFORM_FIRST && id < PREV_FACE) {
+      focus = 3;
+      if (id - PLATFORM_FIRST != profiles[mode].platform) mode = platform_default(id - PLATFORM_FIRST);
+    } else if (id == PREV_FACE || id == NEXT_FACE) {
+      focus = 3;
+      mode = next_profile(mode, id == PREV_FACE ? -1 : 1);
+    } else if (id >= FIRST && id < FIRST + 3) {
+      focus = id - FIRST;
+      pos = strlen(values[focus]);
+    } else if (k.sym == SDLK_TAB || k.sym == SDLK_DOWN || k.sym == SDLK_UP) {
+      focus = (focus + (k.sym == SDLK_UP || (k.mod & KMOD_SHIFT) ? 3 : 1)) % 4;
+      pos = focus == 3 ? 0 : strlen(values[focus]);
+    } else if (focus == 3) {
+      if (k.sym == SDLK_SPACE)
+        mode = platform_default((profiles[mode].platform + 1) % 4);
+      else if (k.sym == SDLK_RIGHT || k.sym == SDLK_LEFT)
+        mode = next_profile(mode, k.sym == SDLK_RIGHT ? 1 : -1);
+    } else if (!type_text(k, values[focus], limits[focus], &pos))
+      error = invalid();
+  }
+  return -1;
+}
+
+int signal_disk_format(void) {
+  int choice = 0;
+  const char *format[] = {"D64", "D71", "D81"};
+  const char *model[] = {"1541   /   35", "1571   /   70", "1581   /   80"};
+  while (start(T("New disk image", "Ny diskavbild", "Neues Diskettenimage"))) {
+    L(177, 145, T("Choose a disk format", "Välj diskformat", "Format wählen"), 20, BOLD, INK);
+    for (int i = 0; i < 3; i++) {
+      int y = 191 + 91 * i;
+      int hot = area(FIRST + i, 174, y, 612, 72);
+      panel(174, y, 612, 72, 8, i == choice ? ACCENT : EDGE, hot ? SUBTLE : BASE);
+      disk(199, y + 21, i);
+      L(260, y + 36, format[i], 22, BOLD, i == choice ? ACCENT : INK);
+      L(383, y + 36, model[i], 16, MONO, DIM);
+      L(526, y + 36, T("tracks", "spår", "Spuren"), 16, UI, DIM);
+      char num[] = {(char)('1' + i), 0};
+      L(738, y + 36, num, 17, MONO, ACCENT);
+    }
+    buttons(T("Press 1, 2 or 3", "Tryck 1, 2 eller 3", "1, 2 oder 3 drücken"),
+            T("Continue", "Fortsätt", "Weiter"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE) return choice;
+    if (id >= FIRST) return id - FIRST;
+    if (k.sym >= SDLK_1 && k.sym <= SDLK_3) return k.sym - SDLK_1;
+    if (k.sym == SDLK_DOWN || k.sym == SDLK_UP) choice = (choice + (k.sym == SDLK_DOWN ? 1 : 2)) % 3;
+  }
+  return -1;
+}
+
+static void greetings(unsigned ticks) {
+  const char *s =
+      "+++ GREETZ TO THE SYSOPS  /  CRACKERS  /  MODEM TRADERS  /  SWAPPERS  /  "
+      "CODERS  /  PIXEL ARTISTS  /  TRACKER MUSICIANS  /  AND EVERYONE STILL DIALING IN ...     ";
+  int length = (int)strlen(s);
+  unsigned shift = ticks / 13;
+  for (int i = 0; i < 64; i++) {
+    int x = 70 + 13 * i - shift % 13;
+    if (x < 62) continue;
+    char ch[2] = {s[(i + shift / 13) % length], 0};
+    label(x, 547 + (int)(9 * sin(i * .30 + ticks * .004)), ch, 18, CODE, i % 12 < 6 ? ACCENT : MINT,
+          15);
+  }
+}
+
+void signal_about(void) {
+  enum { PAUSE = 4, HEAR, NEXT };
+  unsigned ticks = 0, last = SDL_GetTicks();
+  int page = COVER, paused = 0;
+  const char *tabs[] = {"CGTerm", "Modem", "BBS", "Warez", T("Demoscene", "Demoscenen", "Demoszene")};
+  const Uint32 colors[] = {ACCENT, MINT, PEACH, 0xff95bc, VIOLET};
+  while (start_dialog(T("About CGTerm", "Om CGTerm", "Über CGTerm"), 1)) {
+    unsigned now = SDL_GetTicks();
+    if (!paused) ticks += now - last;
+    last = now;
+    right(830, 51, "CGTERM.NFO", 15, CODE, VIOLET);
+    for (int i = 0; i < SCENE_PAGES; i++) {
+      int x = 61 + i * 168;
+      int hot = area(FIRST + i, x, 85, 166, 46);
+      char number[] = {'[', (char)('1' + i), ']', 0};
+      rect(x, 85, 166, 46, 0, i == page ? SUBTLE : hot ? EDGE : PANEL);
+      if (i == page) rect(x, 128, 166, 3, 0, colors[i]);
+      label(x + 12, 107, number, 14, CODE, colors[i], 36);
+      label(x + 48, 107, tabs[i], 16, BOLD, i == page ? INK : DIM, 116);
+    }
+    scene_draw(page, ticks);
+    if (page == MODEMS) {
+      int hot = area(HEAR, 79, 442, 284, 46);
+      panel(79, 442, 284, 46, 5, hot ? INK : MINT, BASE);
+      icon(96, 455, SPEAKER, MINT);
+      label(129, 465, T("[M] Play handshake", "[M] Lyssna på modemet", "[M] Modem anhören"), 16, BOLD,
+            INK, 225);
+    }
+    greetings(ticks);
+    button(GO_BACK, 60, 130, T("Back", "Tillbaka", "Zurück"), SUBTLE);
+    button(PAUSE, 207, 250,
+           paused ? T("Space   Resume", "Mellanslag   Fortsätt", "Leertaste   Weiter")
+                  : T("Space   Pause", "Mellanslag   Paus", "Leertaste   Pause"),
+           SUBTLE);
+    right(658, 602, T("Left / Right", "Vänster / Höger", "Links / Rechts"), 14, MONO, DIM);
+    button(NEXT, 681, 219,
+           page == SCENE_PAGES - 1 ? T("Cover", "Omslag", "Titelseite")
+                                   : T("Next page  >", "Nästa sida  >", "Nächste Seite  >"),
+           colors[page]);
+    SDL_keysym k;
+    int id = form_event(&k, !paused);
+    if (id == GO_BACK || id == SAVE) return;
+    if (id >= FIRST && id < FIRST + SCENE_PAGES)
+      page = id - FIRST;
+    else if (k.sym >= SDLK_1 && k.sym <= SDLK_5)
+      page = k.sym - SDLK_1;
+    else if (id == PAUSE || k.sym == SDLK_SPACE)
+      paused = !paused;
+    else if (id == NEXT || k.sym == SDLK_RIGHT || k.sym == SDLK_DOWN || k.sym == SDLK_PAGEDOWN ||
+             (k.sym == SDLK_TAB && !(k.mod & KMOD_SHIFT)))
+      page = (page + 1) % SCENE_PAGES;
+    else if (k.sym == SDLK_LEFT || k.sym == SDLK_UP || k.sym == SDLK_PAGEUP || k.sym == SDLK_TAB)
+      page = (page + SCENE_PAGES - 1) % SCENE_PAGES;
+    else if (page == MODEMS && (id == HEAR || k.sym == SDLK_m)) {
+      signal_dialer(1);
+      last = SDL_GetTicks();
+    }
+  }
+}
+
+static const char *stage_name(int i) {
+  const char *stages[] = {T("Dial tone", "Kopplingston", "Wählton"),
+                          "DTMF",
+                          T("Ringback", "Rington", "Freiton"),
+                          "ANSam",
+                          T("V.8 exchange", "V.8-utbyte", "V.8-Austausch"),
+                          T("Line probing", "Linjetest", "Leitungstest"),
+                          T("Training", "Träning", "Training"),
+                          "CONNECT"};
+  return stages[i];
+}
+
+static const char *result_name(enum ModemTrack track) {
+  switch (track) {
+  case HANDSHAKE:
+    return "CONNECT";
+  case BUSY_TONE:
+    return "BUSY";
+  case VACANT_LINE:
+    return "NO CARRIER";
+  case RING_OUT:
+    return "NO ANSWER";
+  }
+  return "";
+}
+
+static void scope(const ModemPlayer *p, unsigned ms) {
+  rect(170, 170, 620, 104, 0, BLACK);
+  for (int i = 0; i < 31; i++)
+    rect(180 + 20 * i, 173, 1, 98, 0, SELECTED);
+  for (int i = 0; i < 5; i++)
+    rect(170, 182 + i * 20, 620, 1, 0, SELECTED);
+  int end = ms * MODEM_RATE / 1000;
+  int last = 222;
+  for (int i = 0; i < 610; ++i) {
+    int pos = end - 610 + i;
+    int y = 222;
+    if (p->pcm && pos >= 0 && (unsigned)pos < p->duration * MODEM_RATE / 1000)
+      y -= p->pcm[pos] * 47 / 23000;
+    rect(175 + i, y < last ? y : last, 1, abs(y - last) + 2, 0, ACCENT);
+    last = y;
+  }
+  if (p->duration) rect(170, 274, 620 * ms / p->duration, 3, 0, MINT);
+}
+
+/* This exchange is a fixed playlist of locally synthesized sound effects.
+ * No dialing input, directory lookup, device or network access. */
+static const enum ModemTrack lines[] = {BUSY_TONE, HANDSHAKE,   VACANT_LINE, RING_OUT,
+                                        BUSY_TONE, VACANT_LINE, HANDSHAKE,   BUSY_TONE};
+static const unsigned stage_ms[] = {0,          MODEM_DIAL,  MODEM_RING,  MODEM_ANSWER,
+                                    MODEM_MENU, MODEM_PROBE, MODEM_TRAIN, MODEM_DURATION};
+
+void signal_dialer(int preview) {
+  ModemPlayer p = {0};
+  int active = -1, selected = 0, next = 0, done = 0, sweep = 0;
+  int play = preview, failed = 0;
+  char number[] = "2125550140";
+  if (preview) number[9] = '8';
+  const char *title = preview ? T("Modem preview", "Modemljud", "Modemvorschau") : "War Dialer";
+  while (start(title)) {
+    if (play) {
+      active = selected;
+      if (!preview) number[9] = (char)('0' + active);
+      enum ModemTrack track = preview ? HANDSHAKE : lines[active];
+      failed = !modem_start(&p, number, track);
+      if (failed) {
+        /* Still show the scope and the simulated results with audio muted. */
+        p.mixer = 0;
+        p.slot = -1;
+        p.started = SDL_GetTicks();
+        p.pcm = modem_render(number, track);
+      }
+      play = 0;
+    }
+    unsigned ms = active < 0 ? 0 : SDL_GetTicks() - p.started;
+    if (active >= 0 && (ms >= p.duration || (!failed && !modem_playing(&p)))) {
+      modem_stop(&p);
+      done |= 1 << active;
+      active = -1;
+      if (sweep && ++next < 8) {
+        selected = next;
+        play = 1;
+        continue;
+      }
+      sweep = 0;
+      ms = 0;
+    }
+    int stage = 0;
+    while (stage < 7 && ms >= stage_ms[stage + 1])
+      stage++;
+    char text[100];
+    snprintf(text, sizeof text, "ATDT%s", number);
+    L(170, 136, text, 23, CODE, INK);
+    const char *state = active < 0 ? (done ? (preview ? "CONNECT" : "OK") : "READY")
+                        : !preview && lines[active] != HANDSHAKE && ms >= MODEM_RING
+                            ? (lines[active] == RING_OUT ? stage_name(2) : result_name(lines[active]))
+                            : stage_name(stage);
+    right(790, 136, state, 18, CODE, ACCENT);
+    scope(&p, ms);
+    L(170, 305,
+      preview ? T("Handshake", "Handskakning", "Handshake")
+              : T("Virtual exchange", "Virtuell växel", "Virtuelle Vermittlung"),
+      18, BOLD, INK);
+    right(790, 305, T("OFFLINE DEMO", "LOKAL DEMO", "OFFLINE-DEMO"), 14, CODE, MINT);
+    for (int i = 0; i < 8; ++i) {
+      int x = 170 + (i / 4) * 317, y = 328 + (i % 4) * 40;
+      int hot = !preview && area(FIRST + i, x, y, 303, 36);
+      int current = preview ? (active >= 0 ? i == stage : done && i == 7) : i == selected;
+      rect(x, y, 303, 36, 4, current ? SELECTED : hot ? SUBTLE : BASE);
+      if (preview) {
+        snprintf(text, sizeof text, "%02u.%02u", stage_ms[i] / 1000, stage_ms[i] % 1000 / 10);
+        label(x + 12, y + 18, text, 14, MONO, DIM, 65);
+        label(x + 90, y + 18, stage_name(i), 16, CODE, current ? ACCENT : INK, 205);
+      } else {
+        snprintf(text, sizeof text, "212-555-014%d", i);
+        label(x + 10, y + 18, text, 15, MONO, current ? ACCENT : INK, 158);
+        right(x + 292, y + 18,
+              i == active       ? "..."
+              : done & (1 << i) ? result_name(lines[i])
+                                : "--",
+              15, CODE, (done & (1 << i)) && lines[i] == HANDSHAKE ? MINT : DIM);
+      }
+    }
+    const char *msg =
+        preview
+            ? T("Space plays or stops the preview.", "Mellanslag startar eller stoppar.",
+                "Leertaste startet oder stoppt.")
+            : T("Space starts or stops the sweep. Click a line to play it. Enter replays.",
+                "Mellanslag startar eller stoppar serien. Klicka på en linje. Enter spelar igen.",
+                "Leertaste startet oder stoppt die Serie. Klick spielt eine Nummer. Enter wiederholt.");
+    if (failed)
+      msg = T("Silent demo. Check audio in Settings.", "Tyst demo. Kontrollera ljud i inställningar.",
+              "Stumme Demo. Ton in Einstellungen prüfen.");
+    buttons(msg,
+            active >= 0 ? T("Stop", "Stoppa", "Stopp")
+            : preview   ? T("Replay", "Spela igen", "Wiederholen")
+                        : T("Start sweep", "Starta serie", "Serie starten"),
+            0);
+    if (!preview)
+      button(REMOVE, 314, 242, T("Play selected", "Spela vald", "Auswahl abspielen"), SUBTLE);
+    SDL_keysym key;
+    int id = form_event(&key, active >= 0);
+    if (id == GO_BACK) break;
+    if ((id >= FIRST && id < FIRST + 8) || id == REMOVE || (id == SAVE && key.sym && !preview)) {
+      if (id >= FIRST) selected = id - FIRST;
+      sweep = 0;
+      play = 1;
+    } else if (id == SAVE || key.sym == SDLK_SPACE) {
+      if (active >= 0) {
+        modem_stop(&p);
+        active = -1;
+        sweep = 0;
+      } else {
+        if (next == 8) next = done = 0;
+        sweep = !preview;
+        selected = next;
+        play = 1;
+      }
+    } else if (!preview && (key.sym == SDLK_UP || key.sym == SDLK_DOWN || key.sym == SDLK_LEFT ||
+                            key.sym == SDLK_RIGHT)) {
+      selected = (selected + (key.sym == SDLK_UP ? 7 : key.sym == SDLK_DOWN ? 1 : 4)) % 8;
+    }
+  }
+  modem_stop(&p);
+}
+
+void signal_radio(void) {
+  enum { COPY_URL = 4, MUTE, CHANNEL = 40 };
+  static const char *names[RADIO_STATIONS] = {"Chiptune", "C64 SID", "Amiga MOD", "DOS"};
+  int selected = radio_info().station, failed = 0, copied = 0;
+  while (start("BBS Radio")) {
+    RadioInfo r = radio_info();
+    int live = r.state == RADIO_LIVE, on = live || r.state == RADIO_BUFFERING;
+    int switching = on && selected != r.station;
+    const RadioStation *station = &stations[selected];
+    for (int i = 0; i < RADIO_STATIONS; i++) {
+      int x = 174 + i * 155, hot = area(CHANNEL + i, x, 117, 147, 40), active = i == selected;
+      panel(x, 117, 147, 40, 6,
+            active ? ACCENT
+            : hot  ? MINT
+                   : EDGE,
+            active ? SELECTED
+            : hot  ? SUBTLE
+                   : BASE);
+      char n[] = {'1' + i, 0};
+      L(x + 12, 137, n, 14, CODE, active ? ACCENT : SOFT);
+      label(x + 32, 137, names[i], 15, BOLD, active ? ACCENT : INK, 98);
+      if (on && i == r.station) rect(x + 130, 133, 7, 7, 4, MINT);
+    }
+    L(174, 184, station->name, 21, BOLD, INK);
+    right(786, 184, "MP3  /  HTTPS", 14, MONO, DIM);
+    label(174, 220, station->url, 14, MONO, MINT, 482);
+    int hot = area(COPY_URL, 662, 202, 124, 36);
+    panel(662, 202, 124, 36, 6, hot ? ACCENT : EDGE, SUBTLE);
+    const char *copy = copied > 0   ? T("Copied", "Kopierad", "Kopiert")
+                       : copied < 0 ? T("Copy failed", "Misslyckades", "Fehler")
+                                    : T("Copy URL", "Kopiera URL", "URL kopieren");
+    L(724 - measure(copy, 14, BOLD) / 2, 220, copy, 14, BOLD,
+      copied > 0   ? ACCENT
+      : copied < 0 ? RED
+                   : INK);
+    L(174, 257,
+      T("Playback shares your IP address and player ID with the station.",
+        "Vid uppspelning ser stationen din IP-adress och spelarens namn.",
+        "Der Sender sieht beim Abspielen Ihre IP-Adresse und den Playernamen."),
+      15, UI, DIM);
+    L(174, 278,
+      T("CGTerm sends no BBS data or logins.", "CGTerm skickar inga BBS-data eller inloggningar.",
+        "CGTerm sendet keine BBS- oder Anmeldedaten."),
+      15, UI, DIM);
+    panel(174, 302, 612, 120, 4, SELECT_EDGE, BASE);
+    copper(174, 302, 612, VIOLET);
+    int error = failed || r.state == RADIO_ERROR;
+    const char *state = error  ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
+                        : live ? "LIVE"
+                        : on   ? T("Buffering", "Buffrar", "Puffern")
+                               : T("Stopped", "Stoppad", "Gestoppt");
+    L(190, 324, state, 14, CODE, error ? RED : live ? ACCENT : SOFT);
+    right(768, 324, stations[on || r.state == RADIO_ERROR ? r.station : selected].host, 14, MONO, MINT);
+    label(190, 352,
+          live && *r.title ? r.title
+          : on             ? stations[r.station].name
+                           : station->name,
+          17, BOLD, INK, 580);
+    draw_spectrum(190, 364, 580, 45);
+    hot = area(MUTE, 174, 438, 125, 48);
+    icon(174, 451, r.volume ? SPEAKER : MUTED, hot ? INK : ACCENT);
+    L(202, 461, T("Volume", "Volym", "Lautstärke"), 16, BOLD, INK);
+    char vol[12];
+    snprintf(vol, sizeof vol, "%d%%", r.volume);
+    right(786, 461, vol, 17, MONO, INK);
+    for (int i = 0; i <= 20; i++) {
+      int over = area(FIRST + i, 300 + i * 19, 438, 19, 48);
+      rect(300 + i * 19, 451, 16, 20, 2, over ? INK : i * 5 <= r.volume && r.volume ? MINT : EDGE);
+    }
+    const char *hint =
+        failed == 2 ? T("Audio output unavailable. Check your sound device and retry.",
+                        "Ingen ljudutgång. Kontrollera ljudenheten och försök igen.",
+                        "Kein Audioausgang. Audiogerät prüfen und erneut versuchen.")
+        : error     ? T("Stream unavailable. Retry or select another station.",
+                        "Strömmen är inte tillgänglig. Försök igen eller byt station.",
+                        "Stream nicht verfügbar. Erneut versuchen oder Sender wechseln.")
+        : on && !r.volume
+            ? T("Muted. Press M for sound.", "Tyst. Tryck M för ljud.", "Stumm. M für Ton.")
+        : cfg_sound || on
+            ? T("1-4  Station      Left / Right  Volume      M  Mute      Esc  Back",
+                "1-4  Station      Vänster / höger  Volym      M  Tyst      Esc  Tillbaka",
+                "1-4  Sender      Links / rechts  Lautstärke      M  Stumm      Esc  Zurück")
+            : T("Play starts the radio only. Terminal sounds stay off.",
+                "Spela startar bara radion. Terminalljud är avstängda.",
+                "Wiedergabe startet nur das Radio. Terminaltöne bleiben aus.");
+    buttons(hint,
+            switching ? T("Switch station", "Byt station", "Sender wechseln")
+            : on      ? T("Stop radio", "Stoppa radio", "Radio stoppen")
+                      : T("Play radio", "Spela radio", "Radio starten"),
+            0);
+    SDL_keysym key;
+    int id = form_event(&key, on);
+    if (id == GO_BACK) return;
+    if (id == SAVE || key.sym == SDLK_SPACE) {
+      if (on && !switching)
+        radio_stop();
+      else if (!music_init_terminal(cfg_sound ? cfg_musicvolume : 0) ||
+               SDL_GetAudioStatus() != SDL_AUDIO_PLAYING)
+        failed = 2;
+      else
+        failed = !radio_start(selected);
+    } else if (id == COPY_URL || (key.sym == SDLK_c && key.mod & (KMOD_CTRL | KMOD_META))) {
+      copied = clipboard_copy_text(station->url) ? 1 : -1;
+    } else if (id == MUTE || key.sym == SDLK_m)
+      radio_toggle_mute();
+    else if (id >= CHANNEL || (key.sym >= SDLK_1 && key.sym <= SDLK_4)) {
+      selected = id >= CHANNEL ? id - CHANNEL : (int)key.sym - SDLK_1;
+      failed = copied = 0;
+    } else if (id >= FIRST)
+      radio_volume((id - FIRST) * 5);
+    else if (key.sym == SDLK_LEFT || key.sym == SDLK_DOWN)
+      radio_volume(r.volume - 5);
+    else if (key.sym == SDLK_RIGHT || key.sym == SDLK_UP)
+      radio_volume(r.volume + 5);
+  }
+}
+
+void signal_macros(int send) {
+  int slot = 0;
+  char value[256] = {0};
+  strcpy(value, cfg_macros[0]);
+  size_t pos = strlen(value);
+  const char *error = NULL;
+  while (start(send ? T("Send text macro", "Skicka textmakro", "Textmakro senden")
+                    : T("Text macros", "Textmakron", "Textmakros"))) {
+    for (int i = 0; i < 10; ++i) {
+      int x = 174 + i % 5 * 124, y = 135 + i / 5 * 57;
+      int hot = area(FIRST + i, x, y, 112, 44);
+      panel(x, y, 112, 44, 7, i == slot ? ACCENT : EDGE, hot ? SUBTLE : BASE);
+      char n[] = {(char)('0' + i), 0};
+      L(x + 47, y + 22, n, 17, MONO, i == slot ? ACCENT : INK);
+      if (cfg_macros[i][0]) rect(x + 87, y + 19, 7, 7, 4, MINT);
+    }
+    field(PET, 174, 308, 612, T("Macro text", "Makrotext", "Makrotext"), value, !send, pos);
+    label(
+        174, 414,
+        send
+            ? T("Enter sends the selected text.", "Enter skickar vald text.", "Enter sendet den Text.")
+            : T("Stored as plain text. Use F9 for passwords.",
+                "Sparas i klartext. Använd F9 för lösenord.", "Klartext. F9 für Passwörter verwenden."),
+        15, UI, DIM, 610);
+    buttons(error ? error : T("Tab changes slot.", "Tab byter plats.", "Tab wechselt den Platz."),
+            send ? T("Send", "Skicka", "Senden") : T("Save", "Spara", "Speichern"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE) {
+      if (send) {
+        if (net_connected() && *value) {
+          macro_send_slot(slot);
+          break;
+        }
+        error = T("Connect and select a saved macro.", "Anslut och välj ett sparat makro.",
+                  "Verbinden und ein Makro wählen.");
+      } else {
+        char key[] = "macro0";
+        key[5] = (char)('0' + slot);
+        if (!strpbrk(value, "\r\n") && cfg_save_setting(key, value)) {
+          strcpy(cfg_macros[slot], value);
+          break;
+        }
+        error = invalid();
+      }
+    } else if ((id >= FIRST && id < FIRST + 10) || k.sym == SDLK_TAB) {
+      int next = id >= FIRST ? id - FIRST : (slot + (k.mod & KMOD_SHIFT ? 9 : 1)) % 10;
+      if (!send && strcmp(value, cfg_macros[slot])) {
+        error = T("Save this macro first.", "Spara makrot först.", "Zuerst speichern.");
+        continue;
+      }
+      slot = next;
+      strcpy(value, cfg_macros[slot]);
+      pos = strlen(value);
+      error = NULL;
+    } else if (!send && k.sym)
+      error = type_text(k, value, sizeof value, &pos) ? NULL : invalid();
+  }
+  secret_clear(value, sizeof value);
+}
+
+/* These views share the same focus handlers as keyboard input. They render
+ * directly at the window's resolution, including inside the disk browser. */
+static const SDLKey protocol_keys[] = {SDLK_x, SDLK_c, SDLK_1, SDLK_p, SDLK_w, SDLK_m, SDLK_z};
+static void menu_button(int x, int y, int w, const char *name, int primary) {
+  panel(x, y, w, 42, 7, primary ? ACCENT : EDGE, primary ? ACCENT : SUBTLE);
+  label(x + (w - measure(name, 16, BOLD)) / 2, y + 21, name, 16, BOLD, primary ? BLACK : INK, w - 8);
+}
+static const char *back_text(void) { return T("Esc   Back", "Esc   Tillbaka", "Esc   Zurück"); }
+/* Shared geometry keeps the labels and click targets aligned at every zoom. */
+static SDLKey browser_actions(int image, int pointer) {
+  const SDLKey keys[] = {SDLK_i, SDLK_x, SDLK_r, SDLK_l, SDLK_v, SDLK_d};
+  const SDLKey folder_keys[] = {SDLK_r, SDLK_d, SDLK_x, SDLK_F2};
+  const char *disk_labels[] = {T("I   Info", "I   Info", "I   Info"),
+                               T("X   Extract", "X   Extrahera", "X   Extrahieren"),
+                               T("R   Rename", "R   Byt namn", "R   Umbenennen"),
+                               T("L   Lock", "L   Lås", "L   Sperren"),
+                               T("V   Validate", "V   Validera", "V   Prüfen"),
+                               T("D   Delete", "D   Radera", "D   Löschen")};
+  const char *folder_labels[] = {disk_labels[2], disk_labels[5],
+                                 T("X   Insert into disk", "X   Lägg på disk", "X   Einfügen"),
+                                 T("F2   Set default path", "F2   Spara sökväg", "F2   Standardpfad")};
+  int w = image ? 128 : 190;
+  for (int i = 0; i < (image ? 6 : 4); ++i) {
+    int x = 30 + i * w;
+    if (pointer >= 0) {
+      if (pointer >= x && pointer < x + w - 6) return image ? keys[i] : folder_keys[i];
+    } else {
+      const char *text = image ? disk_labels[i] : folder_labels[i];
+      int size = measure(text, 14, UI) > w - 16 ? 13 : 14;
+      panel(x, 544, w - 6, 36, 6, EDGE, PANEL);
+      label(x + (w - 6 - measure(text, size, UI)) / 2, 562, text, size, UI, text[0] == 'D' ? RED : DIM,
+            w - 12);
+    }
+  }
+  return SDLK_UNKNOWN;
+}
+
+static const char *link_error(UltimateResult result) {
+  switch (result) {
+  case U_AUTH:
+    return T("Check the network password.", "Kontrollera nätverkslösenordet.",
+             "Netzwerkpasswort prüfen.");
+  case U_FILE:
+    return T("Cannot read this file or it exceeds the size limit.",
+             "Filen kan inte läsas eller är för stor.", "Datei nicht lesbar oder zu groß.");
+  case U_DEVICE:
+    return T("The Ultimate rejected the request. Check the drive and file.",
+             "Enheten avvisade begäran. Kontrollera enhet och fil.",
+             "Anfrage abgelehnt. Laufwerk und Datei prüfen.");
+  case U_FAILED:
+    return T("No reply. Check the address and the device before retrying.",
+             "Inget svar. Kontrollera adress och enhet före nytt försök.",
+             "Keine Antwort. Vor neuem Versuch Gerät und Adresse prüfen.");
+  default:
+    return T("No valid Ultimate API response.", "Inget giltigt svar från Ultimate.",
+             "Keine gültige Ultimate-API-Antwort.");
+  }
+}
+
+static int choose_ultimate(char *address) {
+  enum { REFRESH = 4, VISIBLE = 5 };
+  UltimateList list = {0};
+  UltimateSearch *search = ultimate_find();
+  int selected = 0, first = 0, state = 1, chosen = 0;
+  while (start(T("Find C64s", "Hitta C64:or", "C64 suchen"))) {
+    if (state > 0) state = ultimate_collect(search, &list);
+    L(174, 132, T("Ultimate devices", "Ultimate-enheter", "Ultimate-Geräte"), 20, BOLD, INK);
+    char count[24];
+    snprintf(count, sizeof count, "%d / %d", list.count ? selected + 1 : 0, list.count);
+    right(784, 132, state > 0 ? T("Searching...", "Söker...", "Suche...") : count, 15, CODE, MINT);
+    if (!list.count) {
+      L(174, 219,
+        state > 0   ? T("Listening on this local network", "Söker i det lokala nätverket",
+                        "Suche im lokalen Netzwerk")
+        : state < 0 ? T("Discovery unavailable", "Sökning inte tillgänglig", "Suche nicht verfügbar")
+                    : T("No Ultimate devices replied", "Inga Ultimate-enheter svarade",
+                        "Keine Antwort von einem Ultimate"),
+        20, BOLD, state > 0 ? MINT : PEACH);
+      L(174, 273,
+        T("Connect the Ultimate to the same LAN. Check local network access.",
+          "Anslut till samma nätverk och kontrollera nätverksbehörighet.",
+          "Gleiches LAN verwenden und lokalen Netzwerkzugriff prüfen."),
+        16, UI, INK);
+      L(174, 308,
+        T("Enable Ultimate Ident Service in Network Settings on the device.",
+          "Aktivera Ultimate Ident Service under Network Settings på enheten.",
+          "Am Gerät Ultimate Ident Service unter Network Settings einschalten."),
+        16, UI, INK);
+      L(174, 401,
+        T("Esc returns to manual address entry.", "Esc återgår till manuell inmatning.",
+          "Esc zur manuellen Adresseingabe."),
+        16, UI, DIM);
+    }
+    if (selected < first) first = selected;
+    if (selected >= first + VISIBLE) first = selected - VISIBLE + 1;
+    for (int i = first; i < list.count && i < first + VISIBLE; i++) {
+      int y = 164 + 66 * (i - first);
+      UltimateDevice *d = &list.devices[i];
+      int hot = area(FIRST + i, 172, y, 616, 60);
+      panel(172, y, 616, 60, 6,
+            i == selected ? ACCENT
+            : hot         ? MINT
+                          : EDGE,
+            i == selected ? SELECTED : BASE);
+      label(188, y + 19, *d->hostname ? d->hostname : "Ultimate", 16, BOLD,
+            i == selected ? ACCENT : INK, 382);
+      right(769, y + 19, d->address, 16, CODE, MINT);
+      label(188, y + 43, d->product, 14, MONO, DIM, 578);
+    }
+    buttons(T("Verify the device and IP. Selecting a row fills in the address only.",
+              "Kontrollera enhet och IP. Valet fyller bara i adressen.",
+              "Gerät und IP prüfen. Die Auswahl übernimmt nur die Adresse."),
+            list.count ? T("Use address", "Använd adress", "Adresse verwenden") : NULL, 0);
+    if (state <= 0)
+      button(REFRESH, 310, 204, T("F5   Find again", "F5   Sök igen", "F5   Erneut suchen"), SUBTLE);
+    SDL_keysym k;
+    int id = form_event(&k, state > 0);
+    if (id == GO_BACK) break;
+    if (state <= 0 && (id == REFRESH || k.sym == SDLK_F5)) {
+      ultimate_close_search(search);
+      search = ultimate_find();
+      selected = first = list.count = 0;
+      state = 1;
+    } else if (list.count) {
+      if (id >= FIRST && id < FIRST + list.count) selected = id - FIRST;
+      if (id == SAVE || (id >= FIRST && id < FIRST + list.count)) {
+        strcpy(address, list.devices[selected].address);
+        chosen = 1;
+        break;
+      }
+      if (k.sym == SDLK_DOWN && selected + 1 < list.count) selected++;
+      if (k.sym == SDLK_UP && selected > 0) selected--;
+    }
+  }
+  ultimate_close_search(search);
+  return chosen;
+}
+
+/* A selected disk entry is kept in memory through confirmation. Its
+ * display name never becomes a path or a network header. */
+static void device_dialog(const char *dir, const char *name, const char *upload,
+                          const unsigned char *data, size_t bytes) {
+  enum { SETUP, CHECKING, READY, SENDING, FINISHED };
+  enum { SEND_FILE = 5, OPTION_A, OPTION_B, FIND };
+  UltimateMedia media = ultimate_media(upload);
+  if (name && !media) return;
+  int phase = SETUP, focus = 0, alt = 0;
+  char addr[sizeof cfg_ultimate], pass[129] = {0}, masked[129], version[32] = {0};
+  snprintf(addr, sizeof addr, "%s", cfg_ultimate);
+  size_t cursor[] = {strlen(addr), 0};
+  const char *error = NULL;
+  Ultimate *request = NULL;
+  while (start("C64 Ultimate")) {
+    if (request) {
+      UltimateResult r = ultimate_poll(request);
+      if (r != U_BUSY) {
+        if (r != U_OK) {
+          error = link_error(r);
+          phase = SETUP;
+        } else if (phase == SENDING)
+          phase = FINISHED;
+        else {
+          snprintf(version, sizeof version, "%s", ultimate_version(request));
+          if (strcmp(addr, cfg_ultimate)) {
+            if (!cfg_save_setting("ultimate", addr))
+              error = T("Address saved for this session only.", "Adressen sparades bara för sessionen.",
+                        "Adresse nur für diese Sitzung gespeichert.");
+            strcpy(cfg_ultimate, addr);
+          }
+          phase = name ? READY : FINISHED;
+        }
+        ultimate_free(request);
+        request = NULL;
+      }
+    }
+    int busy = request != NULL;
+    L(174, 140, "1541 Ultimate   /   Ultimate 64", 21, BOLD, INK);
+    right(784, 140,
+          busy             ? T("Working...", "Arbetar...", "Bitte warten...")
+          : phase >= READY ? T("Connected", "Ansluten", "Verbunden")
+                           : "HTTP  /  LAN",
+          14, CODE, phase >= READY ? ACCENT : DIM);
+    if (phase <= CHECKING) {
+      field(FIRST, 174, 204, 290, T("Local IPv4 address", "Lokal IPv4-adress", "Lokale IPv4-Adresse"),
+            addr, !busy && !focus, cursor[0]);
+      memset(masked, '*', strlen(pass));
+      masked[strlen(pass)] = 0;
+      field(FIRST + 1, 482, 204, 304,
+            T("Network password (optional)", "Nätverkslösenord (valfritt)",
+              "Netzwerkpasswort (optional)"),
+            masked, !busy && focus, cursor[1]);
+      L(174, 280,
+        T("Use a trusted LAN. HTTP sends files and passwords in clear text.",
+          "Använd ett säkert nätverk. HTTP skickar filer och lösenord i klartext.",
+          "Nur im vertrauten LAN. HTTP sendet Dateien und Passwort im Klartext."),
+        15, UI, INK);
+      L(174, 309,
+        T("Only the address is saved after a successful check.",
+          "Endast adressen sparas efter godkänt test.",
+          "Nur die Adresse wird nach erfolgreichem Test gespeichert."),
+        15, UI, DIM);
+      rect(174, 345, 612, 1, 0, EDGE);
+      L(174, 382,
+        data   ? T("File inside disk image", "Fil på diskavbild", "Datei im Diskettenimage")
+        : name ? T("Selected file", "Vald fil", "Ausgewählte Datei")
+               : T("Files   /   Browse files   /   F9", "Filer   /   Bläddra bland filer   /   F9",
+                   "Dateien   /   Dateien durchsuchen   /   F9"),
+        16, BOLD, INK);
+      label(174, 419, name ? name : "D64   D71   D81   G64   G71   PRG   SID   MOD", 16, CODE, MINT,
+            600);
+      L(174, 464,
+        T("Check reads the API version. No file is sent.",
+          "Testet läser API-versionen. Ingen fil skickas.",
+          "Test liest die API-Version. Kein Dateiversand."),
+        15, UI, DIM);
+    } else {
+      char line[96];
+      snprintf(line, sizeof line, "%s    /    REST API %s", addr, version);
+      L(174, 193, line, 17, CODE, MINT);
+      rect(174, 221, 612, 1, 0, EDGE);
+      if (phase == FINISHED) {
+        L(174, 284,
+          name ? T("File accepted by the Ultimate", "Filen togs emot av Ultimate",
+                   "Datei von Ultimate angenommen")
+               : T("C64 link ready", "C64-anslutningen är klar", "C64-Verbindung bereit"),
+          22, BOLD, ACCENT);
+        label(174, 338,
+              name ? name
+                   : T("Select a file or disk entry in Files and press F9.",
+                       "Välj en fil i en mapp eller på disk och tryck F9.",
+                       "Datei im Ordner oder Image wählen und F9 drücken."),
+              17, UI, INK, 600);
+        if (media == U_DISK)
+          L(174, 402, alt ? "Drive B  /  Read only" : "Drive A  /  Read only", 16, CODE, MINT);
+      } else {
+        label(174, 255, name, 18, BOLD, ACCENT, 600);
+        label(174, 289, dir, 14, MONO, DIM, 600);
+        if (data && media == U_DISK)
+          right(785, 255, T("One-file disk", "Disk med en fil", "Diskette mit einer Datei"), 14, CODE,
+                MINT);
+        const char *warning;
+        if (media == U_DISK || media == U_PROGRAM) {
+          for (int i = 0; i < 2; i++) {
+            int x = 174 + i * 312;
+            int hot = area(OPTION_A + i, x, 324, 300, 46);
+            const char *text = media == U_DISK ? (i ? "Drive B" : "Drive A")
+                               : i ? T("Load and run", "Läs in och kör", "Laden und starten")
+                                   : T("Load only", "Läs bara in", "Nur laden");
+            panel(x, 324, 300, 46, 6,
+                  i == alt ? ACCENT
+                  : hot    ? MINT
+                           : EDGE,
+                  i == alt ? SELECTED : BASE);
+            L(x + 18, 347, text, 16, BOLD, i == alt ? ACCENT : INK);
+          }
+          warning = media == U_DISK
+                        ? T("Replaces the mounted disk. The new image is read-only.",
+                            "Ersätter disken i enheten. Den nya disken är skrivskyddad.",
+                            "Ersetzt die eingelegte Diskette. Das neue Image ist schreibgeschützt.")
+                        : T("Resets the C64. Unsaved work will be lost.",
+                            "Startar om C64. Osparat arbete går förlorat.",
+                            "C64 wird zurückgesetzt. Ungespeicherte Daten gehen verloren.");
+        } else {
+          L(174, 347, media == U_SID ? "SID  /  Play" : "MOD  /  Play", 18, CODE, MINT);
+          warning = T("Starts playback on the Ultimate. Save your work first.",
+                      "Startar uppspelning på Ultimate. Spara först.",
+                      "Startet die Wiedergabe auf dem Ultimate. Vorher speichern.");
+        }
+        L(174, 408, warning, 15, UI, INK);
+        L(174, 450,
+          T("Only send files you trust.", "Skicka bara filer du litar på.",
+            "Nur vertrauenswürdige Dateien senden."),
+          15, UI, DIM);
+      }
+    }
+    if (error)
+      label(150, 540, error, 15, UI, RED, 660);
+    else if (phase == READY)
+      L(150, 540,
+        T("F9 confirms the transfer. Esc cancels.", "F9 bekräftar överföringen. Esc avbryter.",
+          "F9 bestätigt die Übertragung. Esc bricht ab."),
+        15, UI, DIM);
+    else if (phase == SENDING)
+      L(150, 540,
+        T("Stopping cannot undo a request already delivered.", "Stopp ångrar inte en mottagen begäran.",
+          "Abbrechen macht eine empfangene Anfrage nicht rückgängig."),
+        15, UI, DIM);
+    else if (phase == SETUP)
+      L(150, 540,
+        T("Example  192.168.1.64     Tab  Switch field", "Exempel  192.168.1.64     Tab  Byt fält",
+          "Beispiel  192.168.1.64     Tab  Feld wechseln"),
+        15, MONO, DIM);
+    button(GO_BACK, 150, 144,
+           busy ? T("Cancel", "Avbryt", "Abbrechen") : T("Back", "Tillbaka", "Zurück"), SUBTLE);
+    if (phase == SETUP)
+      button(FIND, 310, 237, T("F5   Find C64s", "F5   Hitta C64:or", "F5   C64 suchen"), SUBTLE);
+    if (phase == SETUP)
+      button(SAVE, 580, 230, T("Check connection", "Testa anslutning", "Verbindung testen"), ACCENT);
+    if (phase == READY)
+      button(SEND_FILE, 580, 230, T("F9  Send to C64", "F9  Skicka till C64", "F9  An C64 senden"),
+             ACCENT);
+    if (phase == FINISHED) button(SAVE, 580, 230, T("Done", "Klar", "Fertig"), ACCENT);
+    SDL_keysym k;
+    int id = form_event(&k, busy);
+    if (id == GO_BACK || (id == SAVE && phase == FINISHED)) break;
+    if (busy) continue;
+    if (phase == READY) {
+      if (id == SEND_FILE || k.sym == SDLK_F9) {
+        error = NULL;
+        request = data ? ultimate_upload(addr, pass, upload, data, bytes, alt)
+                       : ultimate_start(addr, pass, dir, name, alt);
+        if (request)
+          phase = SENDING;
+        else
+          error = link_error(U_INVALID);
+      } else if (media == U_DISK || media == U_PROGRAM) {
+        if (id == OPTION_A || k.sym == SDLK_LEFT)
+          alt = 0;
+        else if (id == OPTION_B || k.sym == SDLK_RIGHT)
+          alt = 1;
+        else if (k.sym == SDLK_TAB || k.sym == SDLK_SPACE)
+          alt ^= 1;
+      }
+    } else if (phase == SETUP) {
+      if (id == FIND || k.sym == SDLK_F5) {
+        if (choose_ultimate(addr)) {
+          secret_clear(pass, sizeof pass);
+          cursor[0] = strlen(addr);
+          cursor[1] = 0;
+          alt = focus = 0;
+          error = NULL;
+        }
+      } else if (id == SAVE) {
+        if (!ultimate_address(addr)) {
+          error = T("Enter a private IPv4 address, optionally with a port.",
+                    "Ange en privat IPv4-adress och eventuell port.",
+                    "Private IPv4-Adresse mit optionalem Port eingeben.");
+          continue;
+        }
+        request = ultimate_start(addr, pass, NULL, NULL, 0);
+        if (request) {
+          phase = CHECKING;
+          error = NULL;
+        } else
+          error = invalid();
+      } else if (id == FIRST || id == FIRST + 1)
+        focus = id - FIRST;
+      else if (k.sym == SDLK_TAB || k.sym == SDLK_UP || k.sym == SDLK_DOWN)
+        focus ^= 1;
+      else if (k.sym) {
+        char old[sizeof addr];
+        strcpy(old, addr);
+        error = type_text(k, focus ? pass : addr, focus ? sizeof pass : sizeof addr, &cursor[focus])
+                    ? NULL
+                    : invalid();
+        if (strcmp(old, addr)) {
+          secret_clear(pass, sizeof pass);
+          cursor[1] = 0;
+        }
+      }
+    }
+  }
+  ultimate_free(request);
+  secret_clear(pass, sizeof pass);
+}
+
+void signal_ultimate(const char *dir, const char *name) { device_dialog(dir, name, name, NULL, 0); }
+
+void signal_vice(void) {
+  char value[sizeof cfg_vice];
+  snprintf(value, sizeof value, "%s", vice_path());
+  size_t pos = strlen(value);
+  const char *error = NULL;
+  while (start("VICE")) {
+    L(174, 151, T("Commodore 64 emulator", "Commodore 64-emulator", "Commodore 64-Emulator"), 21, BOLD,
+      INK);
+    L(174, 194,
+      T("Use the full path to x64sc or x64. Leave empty for automatic detection.",
+        "Ange hela sökvägen till x64sc eller x64. Lämna tomt för automatisk sökning.",
+        "Pfad zu x64sc oder x64 eingeben. Leer lassen für die automatische Suche."),
+      15, UI, DIM);
+    field(FIRST, 174, 276, 612, T("Executable", "Programfil", "Programm"), value, 1, pos);
+    L(174, 385,
+      T("Select a local disk, tape or program in Files and press F8.",
+        "Välj en lokal disk, ett band eller program i Filer och tryck F8.",
+        "Lokales Medium oder Programm unter Dateien auswählen und F8 drücken."),
+      16, UI, INK);
+    L(174, 431, "D64   D71   D81   G64   T64   TAP   PRG   P00", 15, CODE, MINT);
+    buttons(error ? error
+                  : T("Ctrl+U clears the path.", "Ctrl+U rensar sökvägen.", "Strg+U leert den Pfad."),
+            T("Save", "Spara", "Speichern"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) return;
+    if (id == SAVE) {
+      if ((*value && !vice_valid(value)) || strpbrk(value, "\n\r") ||
+          !cfg_save_setting("vice", *value ? value : "auto")) {
+        error = T("Check the path to the VICE executable.", "Kontrollera sökvägen till VICE.",
+                  "Pfad zu VICE prüfen.");
+        continue;
+      }
+      strcpy(cfg_vice, value);
+      return;
+    }
+    if (k.sym) error = type_text(k, value, sizeof value, &pos) ? NULL : invalid();
+  }
+}
+
+static DirEntry *selected_media(FileSelector *fs) {
+  if (!fs || !fs->dir || !fs->numentries) return NULL;
+  DirEntry *file = dir_find(fs->dir, fs->current + fs->offset);
+  if (!file || file->pseudo || !file->name) return NULL;
+  if (fs->dir->blocksfree >= 0 && (!file->closed || !file->track || !file->size)) return NULL;
+  return file;
+}
+static DirEntry *vice_media(FileSelector *fs) {
+  DirEntry *file = selected_media(fs);
+  if (!file) return NULL;
+  if (fs->dir->blocksfree < 0) return vice_format(file->name) ? file : NULL;
+  UltimateMedia kind = ultimate_media(file->name);
+  return file->type == T_PRG && kind != U_SID && kind != U_MOD ? file : NULL;
+}
+static DirEntry *c64_media(FileSelector *fs) {
+  DirEntry *file = selected_media(fs);
+  if (!file) return NULL;
+  if (fs->dir->blocksfree < 0) return ultimate_media(file->name) ? file : NULL;
+  return file->type == T_PRG || file->type == T_SEQ || file->type == T_USR ? file : NULL;
+}
+
+static int read_selected_entry(DirEntry *file, unsigned char **data) {
+  *data = NULL;
+  DiskImage *di = di_load_image(fsel->path);
+  if (!di) return -1;
+  int n = di_read_entry(di, file->rawname, file->type, (TrackSector){file->track, file->sector},
+                        file->size, data);
+  di_free_image(di);
+  return n;
+}
+static void open_c64(void) {
+  DirEntry *file = c64_media(fsel);
+  if (!file) return;
+  if (fsel->dir->blocksfree < 0)
+    signal_ultimate(fsel->path, file->name);
+  else {
+    unsigned char *data;
+    int bytes = read_selected_entry(file, &data);
+    const char *upload = ultimate_entry(file->rawname, file->type, &data, &bytes);
+    if (upload) {
+      char name[64], title[96];
+      fs_petscii_name_to_display(file->name, name, sizeof name);
+      snprintf(title, sizeof title, "%s    /    %s", *name ? name : "FILE", dir_type[file->type & 7]);
+      device_dialog(fsel->path, title, upload, data, (size_t)bytes);
+    } else
+      menu_draw_message_timed(T("Cannot read this disk entry. Reopen the image.",
+                                "Kan inte läsa filen. Öppna diskavbilden igen.",
+                                "Datei nicht lesbar. Image erneut öffnen."),
+                              2000);
+    free(data);
+  }
+  fs_draw(fsel);
+  gfx_set_offset(gfx_offset);
+  gfx_vbl();
+}
+static void open_vice(void) {
+  DirEntry *file = vice_media(fsel);
+  if (!file) return;
+  int image = fsel->dir->blocksfree >= 0;
+  char name[64];
+  if (image) fs_petscii_name_to_display(file->name, name, sizeof name);
+  if (!vice_valid(vice_path())) signal_vice();
+  int failed = 0;
+  while (vice_valid(vice_path()) && start("VICE")) {
+    L(174, 153, T("Open in VICE?", "Öppna i VICE?", "In VICE öffnen?"), 23, BOLD, INK);
+    label(174, 214, image ? name : file->name, 17, CODE, ACCENT, 610);
+    label(174, 254, fsel->path, 14, MONO, DIM, 610);
+    if (image)
+      L(174, 365,
+        T("Run this PRG with the disk attached read-only.", "Kör programmet med skrivskyddad disk.",
+          "PRG mit schreibgeschützter Diskette starten."),
+        15, CODE, MINT);
+    label(174, 320, vice_path(), 15, MONO, MINT, 610);
+    L(174, 402,
+      T("VICE will try to run this file. Only open software you trust.",
+        "VICE försöker köra filen. Öppna bara program du litar på.",
+        "VICE startet diese Datei. Nur vertrauenswürdige Programme öffnen."),
+      16, UI, INK);
+    buttons(failed && image ? T("Cannot autostart this entry. Check the disk or extract the PRG.",
+                                "Kan inte starta. Kontrollera disken eller extrahera programmet.",
+                                "Kein Autostart. Diskette prüfen oder PRG extrahieren.")
+            : failed
+                ? T("Could not start VICE.", "Kunde inte starta VICE.", "VICE konnte nicht starten.")
+                : NULL,
+            T("Open in VICE", "Öppna i VICE", "In VICE öffnen"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE) {
+      if (image) {
+        unsigned char *data;
+        int n = read_selected_entry(file, &data);
+        int valid =
+            n >= 3 && n <= 65538 && (n < 4 || (memcmp(data, "PSID", 4) && memcmp(data, "RSID", 4)));
+        free(data);
+        if (valid && vice_start_member(fsel->path, file->rawname)) break;
+      } else if (vice_start(fsel->path, file->name))
+        break;
+      failed = 1;
+    }
+  }
+  fs_draw(fsel);
+  gfx_set_offset(gfx_offset);
+  gfx_vbl();
+}
+
+/* The map is a snapshot from the same directory read as the file list.
+ * Columns represent tracks. A row is a sector on that track. */
+static void disk_map(Dir *dir, DirEntry *file) {
+  char name[64], meta[80], id[4], dos[4];
+  fs_petscii_name_to_display(dir->title ? dir->title : "", name, sizeof name);
+  fs_petscii_name_to_display((char *)dir->id, id, sizeof id);
+  fs_petscii_name_to_display((char *)dir->dostype, dos, sizeof dos);
+  disk(639, 148, 2);
+  label(683, 151, *name ? name : "DISK", 17, CODE, INK, 220);
+  snprintf(meta, sizeof meta, "%s   /   %s   %s",
+           dir->tracks == 80   ? "D81"
+           : dir->tracks == 70 ? "D71"
+                               : "D64",
+           id, dos);
+  label(683, 178, meta, 14, MONO, VIOLET, 222);
+  rect(640, 209, 264, 135, 5, BASE);
+  int h = dir->tracks == 80 ? 3 : 6;
+  for (int t = 0; t < dir->tracks; t++) {
+    int x = 651 + 242 * t / dir->tracks;
+    for (int s = 0; s < dir->sectors[t]; s++) {
+      int active = file && !file->pseudo && file->track == t + 1 && file->sector == s;
+      rect(x, 216 + s * h, 242 / dir->tracks - 1, h - 1, 0,
+           active                 ? PEACH
+           : dir->allocated[t][s] ? MINT
+                                  : 0x303d61);
+    }
+  }
+  snprintf(meta, sizeof meta, "%d %s", dir->tracks, T("tracks", "spår", "Spuren"));
+  label(642, 368, meta, 14, MONO, DIM, 118);
+  snprintf(meta, sizeof meta, "%d %s", dir->blocksfree, T("free", "lediga", "frei"));
+  right(901, 368, meta, 15, CODE, ACCENT);
+  if (file && !file->pseudo) {
+    fs_petscii_name_to_display(file->name ? file->name : "", name, sizeof name);
+    label(641, 402, name, 17, CODE, INK, 260);
+    snprintf(meta, sizeof meta, "T%02d  S%02d     %s    %u BLK", file->track, file->sector,
+             dir_type[file->type & 7], file->size);
+    label(641, 432, meta, 14, MONO, PEACH, 265);
+    if (vice_media(fsel)) menu_button(640, 468, 120, "F8  VICE", 0);
+    if (c64_media(fsel))
+      menu_button(770, 468, 136, "F9  C64", 1);
+    else
+      label(641, 488,
+            T("Mount the disk to use this file.", "Montera disken för att läsa filen.",
+              "Diskette für diese Datei einlegen."),
+            14, UI, DIM, 266);
+  } else {
+    rect(643, 394, 10, 10, 1, MINT);
+    label(662, 399, T("Used", "Använda", "Belegt"), 14, UI, INK, 108);
+    rect(775, 394, 10, 10, 1, 0x303d61);
+    label(794, 399, T("Free blocks", "Lediga block", "Freie Blöcke"), 14, UI, INK, 115);
+    rect(637, 428, 270, 1, 0, EDGE);
+    label(641, 456, T("Select a file to see its", "Välj en fil för att se", "Datei auswählen, um den"),
+          15, UI, DIM, 265);
+    label(641, 483,
+          T("first sector in orange.", "första sektorn i orange.", "Startsektor zu markieren."), 15, UI,
+          DIM, 265);
+  }
+}
+static void file_inspector(FileSelector *fs) {
+  Dir *dir = fs->dir;
+  DirEntry *file = dir && fs->numentries ? dir_find(dir, fs->current + fs->offset) : NULL;
+  panel(616, 123, 314, 409, 10, EDGE, PANEL);
+  if (dir && dir->blocksfree >= 0) {
+    disk_map(dir, file);
+    return;
+  }
+  if (!file || !file->name) return;
+  const char *name = file->name;
+  int real = !file->pseudo, medium = real && (vice_media(fs) || c64_media(fs));
+  if (!real)
+    name = !strcmp(name, FS_BACK_ENTRY) ? T("Parent folder", "Överordnad mapp", "Übergeordneter Ordner")
+           : !strcmp(name, FS_HOME_ENTRY) ? T("Home folder", "Hemmapp", "Heimordner")
+                                          : T("Current location", "Aktuell plats", "Aktueller Ort");
+  if (medium)
+    disk(641, 151, 1);
+  else
+    icon(645, 155, file->type == T_DIR ? FOLDER : COPY, PEACH);
+  const char *ext = real ? strrchr(name, '.') : NULL;
+  label(688, 165,
+        medium && ext         ? ext + 1
+        : file->type == T_DIR ? T("Folder", "Mapp", "Ordner")
+                              : T("File", "Fil", "Datei"),
+        18, CODE, MINT, 207);
+  label(640, 221, name, 18, BOLD, INK, 265);
+  char value[64];
+  if (real && file->type != T_DIR)
+    snprintf(value, sizeof value, "%u bytes", file->size);
+  else
+    snprintf(value, sizeof value, "%s", T("Browse", "Bläddra", "Durchsuchen"));
+  label(640, 252, value, 15, MONO, DIM, 265);
+  rect(638, 281, 270, 1, 0, EDGE);
+  menu_button(640, 304, 266, T("C    New folder", "C    Ny mapp", "C    Neuer Ordner"), 0);
+  if (vice_media(fs))
+    menu_button(640, 366, 266, T("F8    Open in VICE", "F8    Öppna i VICE", "F8    In VICE öffnen"),
+                0);
+  if (c64_media(fs))
+    menu_button(640, 428, 266, T("F9    Send to C64", "F9    Skicka till C64", "F9    An C64 senden"),
+                1);
+  if (!medium) {
+    label(641, 392,
+          T("Select a disk or program", "Välj en disk eller ett program", "Disk oder Programm wählen"),
+          15, UI, DIM, 266);
+    label(641, 417, T("for VICE and C64 actions.", "för VICE och C64.", "für VICE- und C64-Aktionen."),
+          15, UI, DIM, 266);
+  }
+}
+static void jump_folder(FileSelector *fs, int place) {
+  const char *places[] = {cfg_homedir, cfg_dldir, cfg_xferdir, cfg_seqdir};
+  const char *path = places[place];
+  if (!path || !*path || strlen(path) >= sizeof fs->path || !strcmp(fs->path, path)) return;
+  /* Retain the current listing when a bookmark points to removable media
+   * which is no longer available. */
+  Dir *next = fs_listing(fs, path);
+  if (!next || !next->numentries) {
+    if (next) dir_free(next);
+    menu_draw_message_timed(
+        T("Location unavailable", "Platsen är inte tillgänglig", "Pfad nicht verfügbar"), 1200);
+  } else {
+    if (fs->dir) dir_free(fs->dir);
+    fs->dir = next;
+    fs->current = fs->offset = fs->numtagged = 0;
+    fs->selectedfile = NULL;
+    fs->numentries = next->numentries;
+    strcpy(fs->path, path);
+  }
+  fs_draw(fs);
+  gfx_vbl();
+}
+
+static void browser(const char *title) {
+  FileSelector *fs = fsel;
+  if (!fs) return;
+  int image = fs->dir && fs->dir->blocksfree >= 0;
+  char info[280];
+  const char *heading = select_mode == SEL_MULTIFILE ? T("Send files", "Skicka filer", "Dateien senden")
+                        : select_mode == SEL_FILE    ? T("Select file", "Välj fil", "Datei auswählen")
+                                                     : title;
+  icon(33, 26, FOLDER, PEACH);
+  if (!strcmp(heading, "Browse / set download target"))
+    heading = T("Disk browser", "Diskhantering", "Diskettenbrowser");
+  scene_title(69, 36, heading, 306, PEACH);
+  const char *places[] = {T("Home", "Hem", "Home"), T("Downloads", "Hämtade", "Downloads"),
+                          T("Uploads", "Skickade", "Uploads"), "SEQ"};
+  for (int i = 0; i < 4; i++)
+    menu_button(390 + i * 137, 15, 129, places[i], 0);
+  file_inspector(fs);
+  panel(30, 69, 900, 40, 7, EDGE, PANEL);
+  icon(43, 79, BACK, ACCENT);
+  const char *path = fs->path;
+  size_t home = cfg_homedir ? strlen(cfg_homedir) : 0;
+  if (home && !strncmp(path, cfg_homedir, home) &&
+      (!path[home] || path[home] == '/' || path[home] == '\\')) {
+    snprintf(info, sizeof info, "~%s", path + home);
+    path = info;
+  }
+  while (*path && measure(path, 15, MONO) > 823)
+    path += next_char(path, 0);
+  label(79, 89, path, 15, MONO, INK, 835);
+  DirEntry *de = fs->dir ? dir_find(fs->dir, fs->offset) : NULL;
+  for (int i = 0; de && i < fs->filesperpage; i++, de = de->next) {
+    int y = 123 + 41 * i, active = i == fs->current;
+    const char *name = de->name ? de->name : "";
+    int directory = de->type == T_DIR, media = !image && !de->pseudo && path_is_media_image(name);
+    char display[64], size[48] = "", type[60] = "";
+    int back = de->pseudo && !strcmp(name, FS_BACK_ENTRY);
+    int use = de->pseudo && !strcmp(name, FS_SELECT_ENTRY);
+    if (use)
+      name = select_mode != SEL_DIR ? T("Current location", "Aktuell plats", "Aktueller Ort")
+             : image                ? T("Use this disk", "Använd denna disk", "Disk verwenden")
+                                    : T("Use this folder", "Använd denna mapp", "Ordner verwenden");
+    else if (back)
+      name = T("Parent folder", "Överordnad mapp", "Übergeordneter Ordner");
+    else if (de->pseudo && !strcmp(name, FS_HOME_ENTRY))
+      name = T("Home folder", "Hemmapp", "Heimordner");
+    else if (image && !de->pseudo) {
+      fs_petscii_name_to_display(name, display, sizeof display);
+      name = display;
+      snprintf(type, sizeof type, "%s%s%s", de->closed ? "" : "*", dir_type[de->type & 7],
+               de->locked ? T("  Locked", "  Låst", "  Gesperrt") : "");
+      snprintf(size, sizeof size, "%u %s", de->size,
+               de->size == 1 ? T("block", "block", "Block") : T("blocks", "block", "Blöcke"));
+    } else if (media)
+      snprintf(type, sizeof type, "%s", strrchr(name, '.') + 1);
+    else if (!directory && !de->pseudo) {
+      const char *ext = strrchr(name, '.');
+      if (ext) snprintf(type, sizeof type, "%.10s", ext + 1);
+      if (de->size >= 1048576)
+        snprintf(size, sizeof size, "%.1f MiB", de->size / 1048576.);
+      else if (de->size >= 1024)
+        snprintf(size, sizeof size, "%.1f KiB", de->size / 1024.);
+      else
+        snprintf(size, sizeof size, "%u B", de->size);
+    }
+    if (active)
+      panel(30, y, 563, 40, 7, SELECT_EDGE, SELECTED);
+    else
+      rect(42, y + 40, 538, 1, 0, EDGE);
+    icon(44, y + 10,
+         use         ? ENTER
+         : back      ? BACK
+         : media     ? FLOPPY_FILLED
+         : directory ? FOLDER
+                     : COPY,
+         active      ? ACCENT
+         : media     ? VIOLET
+         : directory ? MINT
+                     : SOFT);
+    if (!image || de->pseudo || !draw_disk_name(80, y + 20, de->rawname, active ? ACCENT : 0xc2baff))
+      label(80, y + 20, name, 17, active ? BOLD : UI,
+            active                          ? ACCENT
+            : use && select_mode != SEL_DIR ? SOFT
+                                            : INK,
+            306);
+    if (de->tagged) {
+      rect(386, y + 9, 27, 22, 4, MINT);
+      label(393, y + 20, "+", 17, CODE, BLACK, 18);
+    }
+    if (media || (!image && vice_format(name))) {
+      for (char *p = type; *p; p++)
+        *p = SDL_toupper(*p);
+      panel(419, y + 7, 64, 26, 4, media ? 0x664a88 : SELECT_EDGE, media ? 0x261d39 : SELECTED);
+      label(429, y + 20, type, 14, CODE, media ? VIOLET : ACCENT, 52);
+    } else
+      label(423, y + 20, type, 13, MONO, DIM, 65);
+    if (directory || use)
+      icon(558, y + 10, ARROW, active ? ACCENT : DIM);
+    else
+      right(580, y + 20, size, 13, MONO, DIM);
+  }
+  if (fs->numentries > fs->filesperpage) {
+    int bar = fs->filesperpage * 41;
+    int thumb = bar * fs->filesperpage / fs->numentries;
+    if (thumb < 15) thumb = 15;
+    rect(600, 123, 3, bar, 1, EDGE);
+    rect(600, 123 + (bar - thumb) * fs->offset / (fs->numentries - fs->filesperpage), 3, thumb, 1,
+         MINT);
+  }
+  if (!fs->numentries)
+    label(42, 160, T("Cannot open folder", "Kan inte läsa mapp", "Ordner nicht verfügbar"), 17, UI, RED,
+          870);
+  snprintf(info, sizeof info, "%d / %d", fs->numentries ? fs->offset + fs->current + 1 : 0,
+           fs->numentries);
+  right(920, 563, info, 15, MONO, DIM);
+  browser_actions(image, -1);
+  rect(0, 590, 960, 1, 0, EDGE);
+  menu_button(30, 610, 151, back_text(), 0);
+  if (select_mode == SEL_MULTIFILE) {
+    snprintf(info, sizeof info, "%s (%d)",
+             T("Space   Tag", "Mellanslag   Markera", "Leertaste   Wählen"), fs->numtagged);
+    menu_button(195, 610, 230, info, 0);
+  }
+  menu_button(552, 610, 68, "<", 0);
+  menu_button(628, 610, 68, ">", 0);
+  menu_button(710, 610, 220,
+              fs->numtagged ? T("Enter   Send", "Enter   Skicka", "Enter   Senden")
+                            : T("Enter   Select", "Enter   Välj", "Enter   Auswählen"),
+              1);
+}
+static void choose_transfer(int dir, int protocol) {
+  const char *items[] = {"Xmodem",  "Xmodem / CRC", "Xmodem 1K",     "Punter",
+                         "Rainbow", "Multi Punter", "Zmodem (batch)"};
+  icon(65, 49, DOWNLINK, MINT);
+  scene_title(102, 59, T("File transfer", "Filöverföring", "Dateiübertragung"), 630, ACCENT);
+  label(66, 126, T("Direction", "Riktning", "Richtung"), 16, UI, DIM, 292);
+  label(416, 126, T("Protocol", "Protokoll", "Protokoll"), 16, UI, DIM, 360);
+  for (int i = 0; i < 9; i++) {
+    int left = i < 2, x = left ? 65 : 416, y = 155 + (left ? i : i - 2) * 56, w = left ? 318 : 480;
+    int active = left ? dir == i + 1 : protocol == i - 1;
+    panel(x, y, w, 48, 8, active ? ACCENT : EDGE, active ? SELECTED : PANEL);
+    char key[2] = {left ? (i ? 'R' : 'S') : "XC1PWMZ"[i - 2], 0};
+    label(x + 20, y + 24, key, 16, MONO, active ? ACCENT : SOFT, 24);
+    label(x + 62, y + 24,
+          !i       ? T("Send file", "Skicka fil", "Datei senden")
+          : i == 1 ? T("Receive file", "Ta emot fil", "Datei empfangen")
+                   : items[i - 2],
+          17, BOLD, active ? ACCENT : INK, w - 85);
+    if (active) rect(x + w - 30, y + 20, 8, 8, 4, MINT);
+  }
+  menu_button(65, 586, 165, back_text(), 0);
+  menu_button(667, 586, 229, T("Enter   Continue", "Enter   Fortsätt", "Enter   Weiter"), 1);
+}
+static void progress(const char *file, const char *protocol, int bytes, int total) {
+  const TransferView *view = &menu_transfer;
+  char info[160], amount[80];
+  const char *verb =
+      view->sending ? T("Sending", "Skickar", "Senden") : T("Receiving", "Tar emot", "Empfang");
+  icon(40, 34, DOWNLINK, MINT);
+  scene_title(79, 44, verb, 500, ACCENT);
+  right(916, 44, view->seq ? "PETSCII  /  SEQ" : protocol, 17, MONO, ACCENT);
+  label(42, 104, file, 20, BOLD, INK, 675);
+  if (total > 0) {
+    snprintf(amount, sizeof amount, "%d%%", (int)(100LL * bytes / total));
+    right(916, 104, amount, 20, MONO, MINT);
+  }
+  rect(42, 141, 876, 9, 4, SUBTLE);
+  if (total > 0 && bytes > 0) rect(42, 141, (int)(876LL * bytes / total), 9, 4, MINT);
+  if (total > 0)
+    snprintf(amount, sizeof amount, "%d / %d B", bytes, total);
+  else
+    snprintf(amount, sizeof amount, "%d B", bytes);
+  snprintf(info, sizeof info, "%s    %lld %s    %d B/s", amount, (bytes + 253LL) / 254,
+           T("blocks", "block", "Blöcke"), view->bytes_per_sec);
+  label(42, 188, info, 15, MONO, DIM, 750);
+  if (view->bytes_per_sec > 0 && total > 0) {
+    int t = (total - bytes) / view->bytes_per_sec;
+    snprintf(info, sizeof info, "ETA  %d:%02d", t / 60, t % 60);
+    right(916, 188, info, 15, MONO, DIM);
+  }
+  panel(42, 226, 876, 420, 9, EDGE, PANEL);
+  if (!view->seq) {
+    for (int i = 0; i < view->count; i += 16) {
+      char hex[49] = {0}, ascii[17] = {0};
+      for (int j = 0; j < 16 && i + j < view->count; j++) {
+        unsigned char ch = view->data[i + j];
+        snprintf(hex + j * 3, 4, "%02X ", ch);
+        ascii[j] = ch >= 32 && ch < 127 ? ch : '.';
+      }
+      int y = 256 + i / 16 * 24;
+      snprintf(info, sizeof info, "%08X",
+               (unsigned)(bytes >= view->count ? bytes - view->count + i : i));
+      label(64, y, info, 14, MONO, SOFT, 106);
+      label(195, y, hex, 15, MONO, INK, 465);
+      label(688, y, ascii, 15, MONO, MINT, 212);
+    }
+  }
+  label(42, 657, menu_xfer_last_message(), 14, UI, DIM, 691);
+  right(918, 657, T("Esc   Cancel", "Esc   Avbryt", "Esc   Abbrechen"), 14, UI, ACCENT);
+}
+static const char *dialog_title(const char *title) {
+  /* Classic callbacks supply stable titles. Translate the shared file flows here. */
+  static const char *names[][3] = {
+      {"Browse / set download target", "Välj nedladdningsmål", "Downloadziel auswählen"},
+      {"Save where?", "Välj plats", "Speicherort auswählen"},
+      {"Save screen where?", "Spara skärmbild i", "Bildschirm speichern in"},
+      {"Image filename (auto extension):", "Avbildens filnamn (automatiskt filtillägg)",
+       "Dateiname (automatische Endung)"},
+      {"Disk label:", "Disknamn", "Diskettenname"},
+      {"Filename:", "Filnamn", "Dateiname"},
+      {"New disk ID:", "Nytt disk-ID", "Neue Disk-ID"},
+      {"New disk name:", "Nytt disknamn", "Neuer Diskettenname"},
+      {"New name:", "Nytt namn", "Neuer Name"},
+      {"New folder name:", "Nytt mappnamn", "Neuer Ordnername"},
+      {"Upload folder", "Uppladdningar", "Upload-Ordner"},
+      {"Download folder", "Nedladdningar", "Download-Ordner"},
+      {"SEQ folder", "SEQ-mapp", "SEQ-Ordner"},
+      {"Screenshot folder", "Skärmbilder", "Screenshot-Ordner"},
+      {"Enter file name:", "Ange filnamn", "Dateinamen eingeben"},
+      {"Not connected.", "Inte ansluten.", "Nicht verbunden."}};
+  if (cfg_language == 1 || cfg_language == 2)
+    for (size_t i = 0; i < sizeof names / sizeof names[0]; ++i)
+      if (!strcmp(title, names[i][0])) return names[i][cfg_language];
+  return title;
+}
+static void paint_dialog(enum MenuPage page, const char *title, const char *text, int a, int b) {
+  if (!paint_begin(menu_composite->w, menu_composite->h, 0)) return;
+  scene_backdrop(page != PAGE_BROWSER);
+  if (page != PAGE_PROGRESS) title = dialog_title(title);
+  if (page == PAGE_BROWSER)
+    browser(title);
+  else if (page == PAGE_TRANSFER)
+    choose_transfer(a, b);
+  else if (page == PAGE_PROGRESS)
+    progress(title, text, a, b);
+  else if (page == PAGE_INPUT) {
+    panel(93, 187, 774, 296, 14, EDGE, PANEL);
+    label(123, 245, title, 21, BOLD, INK, 712);
+    char input[256];
+    snprintf(input, sizeof input, "%s", text);
+    field(0, 123, 292, 714, "", input, 1, (size_t)a > strlen(input) ? strlen(input) : (size_t)a);
+    menu_button(123, 400, 159, back_text(), 0);
+    menu_button(597, 400, 240, T("Enter   Continue", "Enter   Fortsätt", "Enter   Weiter"), 1);
+  } else {
+    panel(78, 182, 804, 310, 14, EDGE, PANEL);
+    logo(114, 217);
+    label(173, 229, "CGTerm", 20, BOLD, INK, 680);
+    for (int y = 292; *title && y <= 460; y += 30) {
+      char line[512];
+      size_t n = strcspn(title, "\n");
+      if (n >= sizeof line) n = sizeof line - 1;
+      memcpy(line, title, n);
+      line[n] = 0;
+      while (n && measure(line, 17, UI) > 716) {
+        n = prev_char(line, n);
+        line[n] = 0;
+      }
+      label(115, y, line, 17, UI, INK, 730);
+      title += n;
+      if (*title == '\n') title++;
+    }
+  }
+  paint_end(menu_composite, 0);
+  if (page == PAGE_PROGRESS && menu_transfer.seq) {
+    /* Keep using the PETSCII renderer, including reverse and colour control bytes. */
+    SDL_Rect from = {15, 154, 320, 184};
+    int w = menu_composite->w * 3 / 5;
+    SDL_Rect to = {(menu_composite->w - w) / 2, menu_composite->h * 235 / 600, w, w * 184 / 320};
+    SDL_SoftStretch(menu_surface, &from, menu_composite, &to);
+  }
+}
+void signal_menu_init(void) { menu_painter = paint_dialog; }
+static int inside(int x, int y, int left, int top, int width, int height) {
+  return x >= left && x < left + width && y >= top && y < top + height;
+}
+int signal_menu_event(SDL_Event *event) {
+  static int last = -1;
+  static Uint32 when;
+  if (event->type == SDL_KEYDOWN) {
+    last = -1;
+    if (kbd_focus == FOCUS_SELECTDIR && fsel && event->key.keysym.sym == SDLK_F9) {
+      open_c64();
+      return 1;
+    }
+    if (kbd_focus == FOCUS_SELECTDIR && fsel && event->key.keysym.sym == SDLK_F8) {
+      open_vice();
+      return 1;
+    }
+  }
+  if (event->type != SDL_MOUSEBUTTONDOWN || !menu_visible || !menu_composite) return 0;
+  int x = event->button.x * 960 / menu_composite->w;
+  int row = event->button.y - gfx_terminal_top();
+  if (row < 0 || row >= menu_composite->h) return 0;
+  int y = row * 672 / menu_composite->h;
+  int left = event->button.button == SDL_BUTTON_LEFT;
+  SDL_keysym sym = {0};
+  if (kbd_focus == FOCUS_SELECTDIR && fsel) {
+    if (event->button.button == 4)
+      sym.sym = SDLK_UP;
+    else if (event->button.button == 5)
+      sym.sym = SDLK_DOWN;
+    else if (!left)
+      return 0;
+    else if (inside(x, y, 30, 69, 900, 40))
+      sym.sym = SDLK_BACKSPACE;
+    else if (inside(x, y, 390, 15, 548, 42) && (x - 390) % 137 < 129) {
+      last = -1;
+      jump_folder(fsel, (x - 390) / 137);
+      return 1;
+    } else if (fsel->dir &&
+               (fsel->dir->blocksfree >= 0 ? inside(x, y, 770, 468, 136, 42)
+                                           : inside(x, y, 640, 428, 266, 42)) &&
+               c64_media(fsel)) {
+      last = -1;
+      open_c64();
+      return 1;
+    } else if (fsel->dir &&
+               (fsel->dir->blocksfree >= 0 ? inside(x, y, 640, 468, 120, 42)
+                                           : inside(x, y, 640, 366, 266, 42)) &&
+               vice_media(fsel)) {
+      last = -1;
+      open_vice();
+      return 1;
+    } else if (inside(x, y, 640, 304, 266, 42) && fsel->dir && fsel->dir->blocksfree < 0)
+      sym.sym = SDLK_c;
+    else if (inside(x, y, 30, 123, 563, 410)) {
+      int i = (y - 123) / 41;
+      if (i + fsel->offset >= fsel->numentries) return 1;
+      Uint32 now = SDL_GetTicks();
+      if (last == i && fsel->current == i && now - when < 400)
+        sym.sym = SDLK_RETURN;
+      else {
+        fsel->current = i;
+        last = i;
+        when = now;
+        fs_draw(fsel);
+        gfx_vbl();
+        return 1;
+      }
+    } else if (inside(x, y, 30, 544, 768, 36) && fsel->dir)
+      sym.sym = browser_actions(fsel->dir->blocksfree >= 0, x);
+    else if (inside(x, y, 30, 610, 151, 42))
+      sym.sym = SDLK_ESCAPE;
+    else if (inside(x, y, 195, 610, 230, 42) && select_mode == SEL_MULTIFILE)
+      sym.sym = SDLK_SPACE;
+    else if (inside(x, y, 552, 610, 68, 42))
+      sym.sym = SDLK_LEFT;
+    else if (inside(x, y, 628, 610, 68, 42))
+      sym.sym = SDLK_RIGHT;
+    else if (inside(x, y, 710, 610, 220, 42))
+      sym.sym = SDLK_RETURN;
+    last = -1;
+    if (sym.sym) ui_selectdirkey(&sym);
+  } else if (left && kbd_focus == FOCUS_XFER) {
+    if (inside(x, y, 65, 155, 318, 48)) sym.sym = SDLK_s;
+    if (inside(x, y, 65, 211, 318, 48)) sym.sym = SDLK_r;
+    for (int i = 0; i < 7; i++)
+      if (inside(x, y, 416, 155 + i * 56, 480, 48)) sym.sym = protocol_keys[i];
+    if (inside(x, y, 65, 586, 165, 42)) sym.sym = SDLK_ESCAPE;
+    if (inside(x, y, 667, 586, 229, 42)) sym.sym = SDLK_RETURN;
+    if (sym.sym) ui_xferkey(&sym);
+  } else if (left && kbd_focus == FOCUS_INPUTCALL) {
+    if (inside(x, y, 123, 400, 159, 42)) sym.sym = SDLK_ESCAPE;
+    if (inside(x, y, 597, 400, 240, 42)) sym.sym = SDLK_RETURN;
+    if (sym.sym) ui_inputkey(&sym);
+  } else if (left && kbd_focus == FOCUS_REQUESTER)
+    ui_requestkey(&sym);
+  else
+    return 0;
+  gfx_vbl();
+  return sym.sym == SDLK_ESCAPE ? 2 : 1;
+}
+
+int signal_post_speed(const char *file) {
+  const char *speeds[] = {"300", "1200", "2400", "4800", "9600"};
+  int selected = 0;
+  while (start(T("Post SEQ to BBS", "Skicka SEQ till BBS", "SEQ an BBS senden"))) {
+    label(174, 142, file, 19, BOLD, INK, 610);
+    for (int i = 0; i < 5; i++) {
+      int y = 184 + 60 * i;
+      int hot = area(FIRST + i, 174, y, 612, 50);
+      panel(174, y, 612, 50, 7, selected == i ? ACCENT : EDGE, hot ? SUBTLE : BASE);
+      label(194, y + 25, speeds[i], 17, MONO, selected == i ? ACCENT : INK, 110);
+      label(303, y + 25, "bps", 15, UI, DIM, 50);
+      if (!i) right(762, y + 25, T("Default", "Standard", "Standard"), 15, UI, MINT);
+    }
+    buttons(T("Check the board is ready. Esc stops posting.",
+              "Kontrollera att BBS:en är redo. Esc avbryter.",
+              "Ist das Board bereit? Esc bricht den Versand ab."),
+            T("Post SEQ", "Skicka SEQ", "SEQ senden"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE) return selected;
+    if (id >= FIRST) selected = id - FIRST;
+    if (k.sym == SDLK_UP && selected > 0) selected--;
+    if (k.sym == SDLK_DOWN && selected < 4) selected++;
+  }
+  return -1;
+}
+
+int signal_script(const char *host, int port, int state) {
+  char script[LOGIN_SIZE] = {0}, masked[LOGIN_SIZE];
+  int restore = state == LOGIN_HELD || state == LOGIN_LEGACY;
+  int confirm = 0, saved = 0;
+  size_t cursor = 0;
+  const char *error = NULL;
+  while (start(T("Login script", "Inloggningsskript", "Anmeldeskript"))) {
+    char address[280];
+    snprintf(address, sizeof address, "%s  /  %d", host, port);
+    label(174, 151, address, 18, MONO, ACCENT, 613);
+    if (restore) {
+      L(174, 237,
+        T("Restore the previous login for this address?", "Återställ tidigare inloggning för adressen?",
+          "Bisherige Anmeldung für diese Adresse wiederherstellen?"),
+        19, BOLD, INK);
+      L(174, 306,
+        T("Only restore a login you trust.", "Återställ bara en inloggning du litar på.",
+          "Nur vertraute Anmeldungen aktivieren."),
+        16, UI, DIM);
+    } else {
+      memset(masked, '*', strlen(script));
+      masked[strlen(script)] = 0;
+      field(FIRST, 174, 238, 612, T("New script", "Nytt skript", "Neues Skript"), masked, !confirm,
+            cursor);
+      L(174, 333, T("Example", "Exempel", "Beispiel"), 15, UI, DIM);
+      L(174, 370, "w:Handle;s:USER;cr;w:Password;s:PASS;cr", 16, MONO, MINT);
+      L(174, 432,
+        T("Ctrl/Cmd+U clears this field.", "Ctrl/Cmd+U rensar fältet.", "Strg/Cmd+U leert das Feld."),
+        15, UI, DIM);
+    }
+    buttons(error ? error
+            : confirm
+                ? T("Replace this saved login?", "Ersätt sparad inloggning?", "Anmeldung ersetzen?")
+                : NULL,
+            confirm   ? T("Confirm", "Bekräfta", "Bestätigen")
+            : restore ? T("Restore", "Återställ", "Aktivieren")
+                      : T("Save script", "Spara skript", "Speichern"),
+            confirm);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) {
+      if (confirm) {
+        confirm = 0;
+        continue;
+      }
+      break;
+    }
+    if (id == SAVE) {
+      if (!restore && state == LOGIN_SAVED && !confirm) {
+        confirm = 1;
+        continue;
+      }
+      const char *value = !strncmp(script, "login=", 6) ? script + 6 : script;
+      saved = restore ? cfg_migrate_login(host, port) : cfg_store_login(host, port, value);
+      if (saved) break;
+      error = T("Check the script and system keyring.", "Kontrollera skript och nyckelring.",
+                "Skript und Schlüsselbund prüfen.");
+      confirm = 0;
+    } else if (!confirm && !restore && k.sym) {
+      error = type_text(k, script, sizeof script, &cursor) ? NULL : invalid();
+    }
+  }
+  secret_clear(script, sizeof script);
+  return saved;
+}
+
+/* Translate the action beside its key, so a change of language or zoom
+ * cannot split one command over two pages of a fixed-width text file. */
+void signal_help(void) {
+  typedef struct {
+    const char *key, *text;
+  } HelpRow;
+  const char *titles[] = {
+      T("Boards", "BBS:er", "Boards"),
+      T("During a call", "Under ett samtal", "Während der Verbindung"),
+      T("Tabs and history", "Flikar och historik", "Tabs und Verlauf"),
+      T("Files", "Filer", "Dateien"),
+      T("Disk browser", "Diskhantering", "Diskettenbrowser"),
+      T("Tools and settings", "Verktyg och inställningar", "Tools und Einstellungen"),
+      T("Radio and hardware", "Radio och hårdvara", "Radio und Hardware"),
+      T("C64 keyboard", "C64-tangentbord", "C64-Tastatur")};
+  enum { PAGES = sizeof titles / sizeof *titles, ITEMS = 9 };
+  HelpRow pages[PAGES][ITEMS] = {
+      {{"[+]   Ctrl+N", T("Add a board and choose its platform", "Lägg till BBS och välj plattform",
+                          "Board und Plattform hinzufügen")},
+       {"Ctrl+D", T("Toggle the favorite floppy", "Växla favoritdisketten", "Favorit umschalten")},
+       {"Ctrl+E", T("Board notes. Ctrl+Enter saves", "Anteckningar. Ctrl+Enter sparar",
+                    "Notizen. Strg+Enter speichert")},
+       {"F3", T("Edit board or save a recent call", "Ändra BBS eller spara ett samtal",
+                "Board bearbeiten oder Anruf speichern")},
+       {"F6", T("Manage the welcome picture", "Hantera miniatyr", "Vorschaubild verwalten")},
+       {"F9", T("Auto-login in the system keyring", "Autoinloggning i nyckelringen",
+                "Auto-Login im Schlüsselspeicher")},
+       {"F10", T("Quick dial without saved logins", "Direktanslut utan sparad inloggning",
+                 "Direktwahl ohne gespeicherten Login")},
+       {"Ctrl+I  /  Esc", T("Show details or go back", "Visa detaljer eller gå tillbaka",
+                            "Details anzeigen oder zurück")},
+       {"F12", T("Open the terminal from the desktop", "Öppna terminalen från menyn",
+                 "Terminal vom Menü aus öffnen")}},
+      {{"Esc  T", T("Transfer files. R receives, S sends", "Överför filer. R tar emot, S skickar",
+                    "Dateitransfer. R empfängt, S sendet")},
+       {"Esc  N", T("Create a new disk image", "Skapa ny diskavbild", "Neues Diskettenimage")},
+       {"Esc  L / P",
+        T("Load locally or post a SEQ", "Läs in eller skicka SEQ", "SEQ öffnen oder senden")},
+       {"Esc  S / I", T("Save screen as SEQ or PNG", "Spara skärmen som SEQ eller PNG",
+                        "Bildschirm als SEQ oder PNG speichern")},
+       {"Esc  F", T("Toggle fullscreen", "Växla helskärm", "Vollbild umschalten")},
+       {"Esc  /", T("Search the directory", "Sök i katalogen", "Verzeichnis durchsuchen")},
+       {"Esc  D", T("Confirm disconnect", "Bekräfta frånkoppling", "Trennen bestätigen")},
+       {"Ctrl+Shift+T", T("Preview a board thumbnail", "Förhandsvisa miniatyr", "Vorschaubild prüfen")},
+       {"Alt+Esc", T("Send Esc to the BBS", "Skicka Esc till BBS", "Esc an das Board senden")}},
+      {{"Ctrl+Tab", T("Next call. Add Shift for previous", "Nästa samtal. Skift går bakåt",
+                      "Nächster Tab. Mit Umschalt zurück")},
+       {"Ctrl+Shift+Left",
+        T("Move tab left. Right moves it right", "Flytta flik åt vänster eller höger",
+          "Tab nach links oder rechts bewegen")},
+       {"+  /  x", T("Open Boards or close a tab", "Öppna BBS:er eller stäng en flik",
+                     "Boards öffnen oder Tab schließen")},
+       {"Shift+PgUp", T("Scroll up. Shift+PgDn scrolls down", "Rulla upp. Skift+PgDn rullar ned",
+                        "Hochscrollen. Umschalt+PgDn abwärts")},
+       {"Ctrl+Shift+Home",
+        T("Oldest retained line", "Äldsta sparade raden", "Älteste gespeicherte Zeile")},
+       {"Ctrl+Shift+End",
+        T("Return to live text", "Tillbaka till aktuell text", "Zurück zur Live-Anzeige")},
+       {"Esc  Y", T("Recent calls", "Senaste samtal", "Letzte Verbindungen")},
+       {"Esc  R", T("Reconnect", "Återanslut", "Erneut verbinden")},
+       {"Esc  X", T("Copy screen text", "Kopiera text", "Bildschirmtext kopieren")}},
+      {{"F7", T("Open Files from the desktop", "Öppna Filer från menyn", "Dateien im Menü öffnen")},
+       {"1  2  3", "D64   /   D71   /   D81"},
+       {"N", T("Choose a disk format", "Välj diskformat", "Diskettenformat wählen")},
+       {"B", T("Browse or mount a disk", "Bläddra eller montera disk", "Disk öffnen oder einbinden")},
+       {"U", T("Unmount the download disk", "Mata ut disken", "Disk auswerfen")},
+       {"L", T("View a SEQ locally", "Visa en SEQ lokalt", "SEQ lokal anzeigen")},
+       {"P", T("Post SEQ after choosing a speed", "Skicka SEQ efter val av hastighet",
+               "SEQ mit gewähltem Tempo senden")},
+       {"S", T("Save the screen as SEQ", "Spara skärmen som SEQ", "Bildschirm als SEQ speichern")},
+       {"C",
+        T("Test the Ultimate connection", "Testa Ultimate-anslutning", "Ultimate-Verbindung prüfen")}},
+      {{"Backspace", T("Parent folder", "Överordnad mapp", "Übergeordneter Ordner")},
+       {"Space", T("Tag files for a batch upload", "Markera flera filer för sändning",
+                   "Dateien für Stapelversand wählen")},
+       {"C", T("Create a folder", "Ny mapp", "Ordner erstellen")},
+       {"R  /  D", T("Rename or delete", "Byt namn eller radera", "Umbenennen oder löschen")},
+       {"I  /  L", T("Disk info or toggle a file lock", "Diskinfo eller växla fillås",
+                     "Disk-Info oder Dateisperre umschalten")},
+       {"X", T("Extract or insert a file", "Extrahera eller lägg till en fil",
+               "Datei extrahieren oder einfügen")},
+       {"V", T("Validate disk. Back it up first", "Validera disk. Säkerhetskopiera först",
+               "Disk prüfen. Zuerst Sicherung erstellen")},
+       {"F8", T("Run a file or a PRG inside a disk in VICE", "Kör fil eller PRG på disk i VICE",
+                "Datei oder PRG im Image in VICE starten")},
+       {"F9", T("Send a file or disk entry to C64", "Skicka fil från mapp eller disk till C64",
+                "Datei aus Ordner oder Image an C64 senden")}},
+      {{"Tab", T("Switch desktop pages", "Växla vy", "Ansicht wechseln")},
+       {"PgUp  /  PgDn", T("Switch tool or settings categories", "Byt verktyg eller inställningsgrupp",
+                           "Werkzeug- oder Einstellungsgruppe wählen")},
+       {"F2", T("Quick dial offline or disconnect", "Direktanslut eller koppla från",
+                "Direktwahl oder trennen")},
+       {"F4", T("File transfers", "Filöverföring", "Dateitransfer")},
+       {"F5", T("Language, keyboard, CRT and devices", "Språk, tangentbord, CRT och enheter",
+                "Sprache, Tastatur, CRT und Geräte")},
+       {"F8  O", T("Classic Options menu", "Klassiska alternativ", "Klassische Optionen")},
+       {"K", T("In Tools, test the PETSCII keyboard", "I Verktyg, testa PETSCII-tangentbord",
+               "In Tools die PETSCII-Tastatur testen")},
+       {"M", T("In Tools, send a text macro", "I Verktyg, skicka textmakro",
+               "In Tools ein Textmakro senden")},
+       {"Esc  ?", T("Show this guide", "Visa den här guiden", "Diese Hilfe anzeigen")}},
+      {{"B", T("In Tools, open BBS Radio", "Öppna BBS Radio i Verktyg", "BBS Radio in Tools öffnen")},
+       {"1  2  3  4", T("Choose a station in Radio", "Välj radiostation", "Radiosender auswählen")},
+       {"Enter", T("Play, switch or stop the station", "Spela, byt eller stoppa stationen",
+                   "Sender starten, wechseln oder stoppen")},
+       {"Left  /  Right", T("Adjust the radio volume", "Ändra radiovolymen", "Lautstärke regeln")},
+       {"M  /  Esc", T("Mute or leave Radio playing", "Tysta eller lämna radion på",
+                       "Stummschalten oder weiterspielen")},
+       {"F5", T("Devices sets VICE and the C64 address", "Enheter för VICE och C64-adress",
+                "Geräte für VICE und C64-Adresse")},
+       {"F9", T("C64 link. F5 finds local Ultimates", "C64-länk. F5 hittar enheter på nätverket",
+                "C64-Link. F5 sucht Geräte im LAN")},
+       {"Left  /  Right", T("Drive A or B, load or run PRG", "Enhet A eller B, läs in eller kör PRG",
+                            "Laufwerk A oder B, PRG laden oder starten")},
+       {"F9", T("Confirm sending on a trusted LAN", "Bekräfta på ett säkert lokalt nätverk",
+                "Im vertrauten LAN bestätigen")}},
+      {{"Left Alt", T("Commodore key", "Commodore-tangent", "Commodore-Taste")},
+       {"Alt+Shift", T("Switch case", "Växla skiftläge", "Zeichensatz umschalten")},
+       {"Ctrl+1 ... 8", T("Choose a C64 text color", "Välj textfärg", "C64-Textfarbe wählen")},
+       {"Ctrl+9  /  0", T("Reverse on or off", "Invertering på eller av", "Invers ein oder aus")},
+       {"Tab", "RUN / STOP"},
+       {"Home  /  Shift+Home", "HOME   /   CLR"},
+       {"Backspace  /  Del", "DEL   /   INST"},
+       {"F1 ... F8",
+        T("Send C64 function keys", "Skicka C64-funktionstangenter", "C64-Funktionstasten senden")},
+       {"Ctrl+V", T("Paste from the clipboard", "Klistra in", "Aus Zwischenablage einfügen")}}};
+  int page = 0;
+  while (start(T("Signal help", "Signal-hjälp", "Signal-Hilfe"))) {
+    char num[12];
+    snprintf(num, sizeof num, "%d / %d", page + 1, PAGES);
+    L(172, 134, titles[page], 22, BOLD, INK);
+    right(784, 134, num, 15, CODE, MINT);
+    for (int i = 0; i < ITEMS; i++) {
+      HelpRow r = pages[page][i];
+      int y = 184 + 35 * i;
+      if (!(i % 2)) rect(163, y - 17, 634, 34, 4, BASE);
+      label(174, y, r.key, 15, CODE, ACCENT, 188);
+      label(374, y, r.text, measure(r.text, 16, UI) > 407 ? 14 : 16, UI, INK, 412);
+    }
+    buttons(T("On Mac, use Cmd for desktop shortcuts. Arrows change pages.",
+              "På Mac används Cmd för menykommandon. Byt sida med piltangenter.",
+              "Am Mac Cmd für Menübefehle verwenden. Pfeiltasten wechseln Seiten."),
+            NULL, 0);
+    button(FIRST, 458, 160, "<  PgUp", SUBTLE);
+    button(FIRST + 1, 632, 178, "PgDn  >", SUBTLE);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK || id == SAVE) break;
+    if (id == FIRST || k.sym == SDLK_PAGEUP || k.sym == SDLK_UP || k.sym == SDLK_LEFT)
+      page = (page + PAGES - 1) % PAGES;
+    if (id == FIRST + 1 || k.sym == SDLK_PAGEDOWN || k.sym == SDLK_DOWN || k.sym == SDLK_RIGHT)
+      page = (page + 1) % PAGES;
+    if (k.sym == SDLK_HOME) page = 0;
+    if (k.sym == SDLK_END) page = PAGES - 1;
+  }
+}
+
+/* The default stays cancel. Only Y or an explicit click approves a write. */
+int signal_disk_prompt(const char *question, const char *info) {
+  while (start(info ? T("Disk information", "Diskinformation", "Diskinformationen")
+                    : T("Confirm file action", "Bekräfta filåtgärd", "Dateiaktion bestätigen"))) {
+    label(174, 217, question, 18, BOLD, INK, 610);
+    if (info) label(174, 277, info, 16, MONO, MINT, 610);
+    buttons(NULL,
+            info ? T("Y   Rename disk", "Y   Byt disknamn", "Y   Umbenennen")
+                 : T("Y   Confirm", "Y   Bekräfta", "Y   Bestätigen"),
+            !info);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK || k.sym == SDLK_n || k.sym == SDLK_RETURN || k.sym == SDLK_KP_ENTER) break;
+    if (id == SAVE || k.sym == SDLK_y) return 1;
+  }
+  return 0;
+}

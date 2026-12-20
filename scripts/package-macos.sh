@@ -8,7 +8,17 @@ set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 DIST="$ROOT_DIR/dist"
-APP="$DIST/CGTerm.app"
+NAME="CGTerm"
+IDENTIFIER="com.cgterm.app"
+BINARY=cgterm
+ARCHIVE=CGTerm-3.0-macos.zip
+if [ "${1:-}" = --signal ]; then
+  NAME="CGTerm Signal"
+  IDENTIFIER=com.cgterm.signal
+  BINARY=cgterm-signal
+  ARCHIVE=CGTerm-Signal-macos.zip
+fi
+APP="$DIST/$NAME.app"
 MACOS="$APP/Contents/MacOS"
 RES="$APP/Contents/Resources"
 LIBS="$APP/Contents/libs"
@@ -16,7 +26,8 @@ LIBS="$APP/Contents/libs"
 # Version: single-sourced from src/version.h
 VERSION="$(sed -n 's/^#define CGTERM_VERSION "\(.*\)"/\1/p' "$ROOT_DIR/src/version.h")"
 [ -n "$VERSION" ] || { echo "[!] could not read the version from src/version.h"; exit 1; }
-echo "[*] CGTerm $VERSION"
+BETA="$(sed -n 's/^#define CGTERM_BETA "\(.*\)"/\1/p' "$ROOT_DIR/src/version.h")"
+echo "[*] CGTerm $VERSION-beta.$BETA"
 
 # Oldest macOS our own binaries should run on. The bundled Homebrew dylibs
 # are built for the build machine's macOS and usually need something newer;
@@ -24,42 +35,42 @@ echo "[*] CGTerm $VERSION"
 export MACOSX_DEPLOYMENT_TARGET="${MACOSX_DEPLOYMENT_TARGET:-11.0}"
 
 echo "[*] Building binaries (deployment target $MACOSX_DEPLOYMENT_TARGET)..."
-make -C "$ROOT_DIR" clean >/dev/null
-make -C "$ROOT_DIR" >/dev/null
+make -C "$ROOT_DIR" OBJDIR=build/package-obj BIN_LOCAL_DIR=build/package-bin clean >/dev/null
+make -C "$ROOT_DIR" -j4 OBJDIR=build/package-obj BIN_LOCAL_DIR=build/package-bin all >/dev/null
 
 echo "[*] Creating bundle layout..."
 rm -rf "$APP"
 mkdir -p "$MACOS" "$RES" "$LIBS"
 
-cp "$ROOT_DIR/bin/cgterm" "$MACOS/CGTerm"
-cp "$ROOT_DIR/bin/cgchat" "$MACOS/cgchat"
-cp "$ROOT_DIR/bin/cgedit" "$MACOS/cgedit"
+cp "$ROOT_DIR/build/package-bin/$BINARY" "$MACOS/CGTerm"
+cp "$ROOT_DIR/build/package-bin/cgchat" "$MACOS/cgchat"
+cp "$ROOT_DIR/build/package-bin/cgedit" "$MACOS/cgedit"
 
 # assets -> Resources (paths.c maps .app/Contents/MacOS to ../Resources).
 # Exclude demo font sources / archives; keep the .bmp grids the app loads.
 rsync -a \
-  --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' \
+  --exclude='*.icns' --exclude='*.ico' --exclude='*.svg' --exclude='*.ttf' --exclude='*.otf' --exclude='*.zip' \
   --exclude='._*' --exclude='.DS_Store' \
   "$ROOT_DIR/assets/" "$RES/"
 
-if [ -f "$ROOT_DIR/assets/AppIcon.icns" ]; then
-  cp "$ROOT_DIR/assets/AppIcon.icns" "$RES/AppIcon.icns"
-fi
+# Signal and classic share the original Mac application artwork.
+cp "$ROOT_DIR/assets/AppIcon.icns" "$RES/AppIcon.icns"
 
 cat > "$APP/Contents/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
-  <key>CFBundleName</key><string>CGTerm</string>
-  <key>CFBundleDisplayName</key><string>CGTerm</string>
+  <key>CFBundleName</key><string>${NAME}</string>
+  <key>CFBundleDisplayName</key><string>${NAME}</string>
   <key>CFBundleExecutable</key><string>CGTerm</string>
-  <key>CFBundleIdentifier</key><string>com.cgterm.app</string>
-  <key>CFBundleVersion</key><string>${VERSION}</string>
+  <key>CFBundleIdentifier</key><string>${IDENTIFIER}</string>
+  <key>CFBundleVersion</key><string>${VERSION}b${BETA}</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>
   <key>NSHighResolutionCapable</key><true/>
+  <key>NSLocalNetworkUsageDescription</key><string>Find Ultimate devices and send selected files to your C64 on this local network.</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
 </dict>
 </plist>
@@ -78,7 +89,8 @@ dylibbundler -of -b \
   -d "$LIBS" -p "@executable_path/../libs/" >/dev/null 2> >(quiet_sig)
 
 echo "[*] Adding libSDL2 (dlopen'd by sdl12-compat, missed by dylibbundler)..."
-SDL2_SRC="$(readlink -f /opt/homebrew/lib/libSDL2-2.0.0.dylib 2>/dev/null || echo /opt/homebrew/lib/libSDL2-2.0.0.dylib)"
+BREW_ROOT="$(brew --prefix)"
+SDL2_SRC="$BREW_ROOT/lib/libSDL2-2.0.0.dylib"
 cp "$SDL2_SRC" "$LIBS/libSDL2-2.0.0.dylib"
 chmod u+w "$LIBS/libSDL2-2.0.0.dylib"
 # sdl12-compat dlopens "@loader_path/libSDL2-2.0.0.dylib" (relative to the
@@ -89,8 +101,8 @@ install_name_tool -id "@loader_path/libSDL2-2.0.0.dylib" "$LIBS/libSDL2-2.0.0.dy
 # SDL3 that dlopens "@loader_path/libSDL3.dylib" at load time and shows a
 # modal "could not load SDL3" dialog (the app never starts) when it is
 # missing. Bundle SDL3 next to it whenever the copied libSDL2 refers to it.
-if strings "$LIBS/libSDL2-2.0.0.dylib" | grep -q "libSDL3.dylib"; then
-  SDL3_SRC="$(readlink -f /opt/homebrew/lib/libSDL3.0.dylib 2>/dev/null || echo /opt/homebrew/lib/libSDL3.0.dylib)"
+if LC_ALL=C grep -aq "libSDL3.dylib" "$LIBS/libSDL2-2.0.0.dylib"; then
+  SDL3_SRC="$BREW_ROOT/lib/libSDL3.0.dylib"
   if [ ! -f "$SDL3_SRC" ]; then
     echo "[!] libSDL2 is sdl2-compat but libSDL3 was not found (brew install sdl3)"
     exit 1
@@ -152,12 +164,17 @@ codesign --force -s - "$APP"
 
 echo "[*] Creating zip..."
 cd "$DIST"
-rm -f CGTerm-3.0-macos.zip
-# ditto (not zip/tar) preserves the code signature, symlinks and resource forks
-# of the signed .app — a plain archiver corrupts the signature and the app gets
-# SIGKILLed on launch.
-ditto -c -k --keepParent CGTerm.app CGTerm-3.0-macos.zip
-
-echo ""
-echo "[+] Built: $DIST/CGTerm-3.0-macos.zip"
-ls -lh "$DIST/CGTerm-3.0-macos.zip"
+codesign --verify --deep --strict "$APP"
+rm -f "$ARCHIVE"
+ditto -c -k --keepParent "$NAME.app" "$ARCHIVE"
+echo "[+] Built $ARCHIVE"
+if [ "$BINARY" = cgterm-signal ]; then
+  # The drag-and-drop disk image needs no privileged installer scripts.
+  stage="$(mktemp -d)"
+  trap 'rm -rf "$stage"' EXIT
+  ditto "$APP" "$stage/$NAME.app"
+  ln -s /Applications "$stage/Applications"
+  hdiutil create -quiet -ov -format UDZO -volname "$NAME" -srcfolder "$stage" "$DIST/CGTerm-Signal.dmg"
+  hdiutil verify -quiet "$DIST/CGTerm-Signal.dmg"
+  echo "[+] Built CGTerm-Signal.dmg"
+fi
