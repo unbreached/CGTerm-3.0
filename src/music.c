@@ -11,6 +11,10 @@
 #include <math.h>
 #include <SDL.h>
 #include "music.h"
+#ifdef CGTERM_NATIVE_SID
+#include "sid_player.h"
+static SidPlayer *sid;
+#endif
 #include "radio.h"
 #include "paths.h"
 #include "sound.h"
@@ -173,6 +177,7 @@ void music_shutdown(void) {
 
 static int music_initok = 0;
 static int music_playing = 0;
+static int paused;
 static int current_volume = 64; /* 0-128 */
 
 /* Simple music sequencer for C64-style melodies */
@@ -264,9 +269,17 @@ static int load_xm_file(const char *filename) {
     /* Do not discard the current track if its replacement fails. */
     SDL_LockAudio();
     openmpt_module *old = xm_module;
+#ifdef CGTERM_NATIVE_SID
+    SidPlayer *old_sid = sid;
+    sid = NULL;
+#endif
     xm_module = mod;
     xm_loaded = 1;
+    paused = 0;
     SDL_UnlockAudio();
+#ifdef CGTERM_NATIVE_SID
+    sid_close(old_sid);
+#endif
     if (old) openmpt_module_destroy(old);
   }
   return 1;
@@ -285,12 +298,20 @@ static void music_audio_callback(void *userdata, Uint8 *stream, int len) {
 
   /* Sound effects (bell, modem dial) are mixed in at the end, so they play
    * with or without music; the device is therefore never paused. */
-  if (music_playing) {
+  if (music_playing && !paused) {
     Sint16 *samples = (Sint16*)stream;
     int sample_count = len / 2; /* 16-bit samples */
     int xm_rendered = 0;
 
-    /* Priority 1: Render XM module if loaded */
+#ifdef CGTERM_NATIVE_SID
+    if (sid) {
+      if (!sid_render(sid, samples, sample_count)) music_playing = 0;
+      for (int i = 0; i < sample_count; i++)
+        samples[i] = (Sint16)(samples[i] * current_volume / 128);
+      xm_rendered = 1;
+    }
+#endif
+    /* Render tracker audio if loaded. */
 #ifdef HAVE_OPENMPT
     if (xm_loaded && xm_module) {
       size_t frames_rendered = openmpt_module_read_mono(
@@ -409,6 +430,7 @@ int music_play(const char *filename) {
   /* Start audio playback */
   SDL_LockAudio();
   music_playing = 1;
+  paused = 0;
   SDL_UnlockAudio();
   SDL_PauseAudio(0); /* Unpause audio - start playback */
 
@@ -423,7 +445,14 @@ void music_stop(void) {
   /* keep the device running: sound effects are mixed by the same callback */
   SDL_LockAudio();
   music_playing = 0;
+#ifdef CGTERM_NATIVE_SID
+  SidPlayer *old_sid = sid;
+  sid = NULL;
+#endif
   SDL_UnlockAudio();
+#ifdef CGTERM_NATIVE_SID
+  sid_close(old_sid);
+#endif
   printf("[+] Music stopped\n");
 }
 
@@ -438,7 +467,10 @@ void music_set_volume(int vol) {
 
 int music_is_playing(void) {
   if (!music_initok) return 0;
-  return music_playing;
+  SDL_LockAudio();
+  int playing = music_playing;
+  SDL_UnlockAudio();
+  return playing;
 }
 
 
@@ -558,11 +590,68 @@ int music_play_local(const char *filename) {
   if (!music_initok || !load_xm_file(filename)) return 0;
   SDL_LockAudio();
   music_playing = 1;
+  paused = 0;
   SDL_UnlockAudio();
   SDL_PauseAudio(0);
   return 1;
 #else
   (void)filename;
   return 0;
+#endif
+}
+
+int music_native_sid(void) {
+#ifdef CGTERM_NATIVE_SID
+  return 1;
+#else
+  return 0;
+#endif
+}
+
+/* Owned and swapped by the main thread. A failed load preserves the
+ * previous tune. Keep file I/O and object destruction outside the lock. */
+int music_play_sid(const char *filename) {
+#ifdef CGTERM_NATIVE_SID
+  if (!music_initok) return 0;
+  SidPlayer *next = sid_open(filename);
+  if (!next) return 0;
+  SDL_LockAudio();
+  SidPlayer *old = sid;
+  openmpt_module *old_module = xm_module;
+  xm_module = NULL;
+  xm_loaded = 0;
+  sid = next;
+  music_playing = 1;
+  paused = 0;
+  SDL_UnlockAudio();
+  if (old_module) openmpt_module_destroy(old_module);
+  sid_close(old);
+  SDL_PauseAudio(0);
+  return 1;
+#else
+  (void)filename;
+  return 0;
+#endif
+}
+
+const char *music_sid_title(void) {
+#ifdef CGTERM_NATIVE_SID
+  return sid_title(sid);
+#else
+  return "";
+#endif
+}
+
+void music_pause_local(int pause) {
+  if (!music_initok) return;
+#if defined(WINDOWS) && defined(HAVE_SDL_MIXER)
+  if (pause)
+    Mix_PauseMusic();
+  else
+    Mix_ResumeMusic();
+#else
+  SDL_LockAudio();
+  paused = pause;
+  SDL_UnlockAudio();
 #endif
 }

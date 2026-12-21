@@ -14,9 +14,11 @@
 #include "releases.h"
 #include "diskimage.h"
 #include "disk_studio.h"
+#include "scene_catalog.h"
 #include "fileselector.h"
 extern FileSelector *fsel;
 int sendcrlf;
+static void modified(SDLKey code, SDLMod mod);
 static void key(SDLKey code, int unicode) {
   SDL_Event ev;
   memset(&ev, 0, sizeof(ev));
@@ -68,7 +70,7 @@ static void split_browser_checks(const char *folder) {
   SDL_keysym parent = {.sym = SDLK_BACKSPACE};
   ui_selectdirkey(&parent);
   assert(fsel && fsel->images_first && !strcmp(fsel->path, folder) && !fsel->current);
-  char other[512], output[512], name[24];
+  char other[512], output[544], name[24];
   unsigned char raw[16];
   snprintf(other, sizeof other, "%s/AA folder/Demo.d71", folder);
   DiskImage *di = di_create_image(other, 349696);
@@ -113,6 +115,38 @@ static void split_browser_checks(const char *folder) {
   ev.key.keysym.sym = SDLK_F6;
   key(SDLK_F6, 0);
   assert(signal_menu_event(&ev) && fsel->current == before);
+  /* Select a D71 from another folder, mark a pair, undo them
+   * together and save a second copy with a custom output name. */
+  key(SDLK_a, 'a');
+  key(SDLK_a, 'a');
+  key(SDLK_RETURN, 13);
+  key(SDLK_RETURN, 13);
+  key(SDLK_F7, 0);
+  key(SDLK_m, 'm');
+  key(SDLK_DOWN, 0);
+  click_at(91, 231);
+  key(SDLK_SPACE, ' ');
+  key(SDLK_BACKSPACE, 8);
+  key(SDLK_m, 'm');
+  key(SDLK_UP, 0);
+  key(SDLK_m, 'm');
+  key(SDLK_SPACE, ' ');
+  key(SDLK_F2, 0);
+  modified(SDLK_u, KMOD_CTRL);
+  for (const char *str = "Reunion"; *str; ++str) key(SDLK_r, *str);
+  key(SDLK_RETURN, 13);
+  key(SDLK_RETURN, 13);
+  assert(signal_menu_event(&ev));
+  snprintf(output, sizeof output, "%s/Reunion.d64", folder);
+  di = di_load_image(output);
+  assert(di);
+  for (int i = 0; i < 2; ++i) {
+    snprintf(name, sizeof name, "PART %02d", i);
+    di_rawname_from_name(raw, name);
+    assert(!di_entry_info(di, raw, &type, NULL, NULL, NULL) && type == T_USR);
+  }
+  assert(!di_free_image(di));
+  puts("Disk Studio: mouse and keyboard batch selection, F2 and reopening the copy passed");
   /* More staged entries than the undo limit must not unlock navigation. */
   DiskStudio split = {0};
   char nested[256];
@@ -120,6 +154,21 @@ static void split_browser_checks(const char *folder) {
   assert(studio_image(&split, 0, nested, "Demo.d71"));
   assert(!studio_image(&split, 1, nested, "Demo.d71"));
   assert(studio_image(&split, 1, folder, "ZZ.d81"));
+  DirEntry **files = split.pane[0].rows;
+  int original_count = split.pane[1].count;
+  files[2]->tagged = files[3]->tagged = 1;
+  assert(studio_marked(&split) == 2 && studio_copy(&split) == STUDIO_ADDED);
+  assert(!studio_marked(&split) && split.additions == 2 && split.depth == 1);
+  assert(split.pane[1].count == original_count + 2);
+  files[1]->tagged = files[2]->tagged = 1;
+  assert(studio_copy(&split) == STUDIO_DUPLICATE && studio_marked(&split) == 2);
+  assert(split.pane[1].count == original_count + 2 && split.depth == 1);
+  files[1]->tagged = files[2]->tagged = 0;
+  assert(!studio_name(&split, "../escape") && !studio_name(&split, "bad:name"));
+  assert(studio_name(&split, "Party disk") && studio_output(&split, output));
+  assert(strstr(output, "/Party disk.d81"));
+  assert(studio_undo(&split) && !split.additions && split.pane[1].count == original_count);
+  puts("Disk Studio: atomic batch, duplicate rollback, grouped undo and filename passed");
   for (int i = 0; i < 10; ++i) {
     split.pane[0].selected = i;
     assert(studio_copy(&split) == STUDIO_ADDED);
@@ -131,6 +180,70 @@ static void split_browser_checks(const char *folder) {
   studio_close(&split);
   puts("Split browser: folder entry, independent paths, scrolling, swap, D71 to D64, discard guard and "
        "bounded undo passed");
+}
+
+static void catalog_checks(void) {
+  assert(scene_kind("Demo.D71") == SCENE_DISK && scene_kind("Blank.d81") == SCENE_DISK);
+  assert(!scene_kind("Unknown.d95") && !scene_kind("subdir/demo.d64"));
+  char folder[256], path[512], old[256];
+  strcpy(old, cfg_dldir);
+  assert(snprintf(folder, sizeof folder, "%s/Scene", cfg_homedir) < (int)sizeof folder);
+  assert(!mkdir(folder, 0700));
+  const char *names[] = {"Night Shift.d64", "Party Intro.prg", "Sidstation.sid", "Read me.nfo",
+                         "Raster bars.seq", "Windfall.xm",     "Live set.mod",   "Ignore.tmp"};
+  for (int i = 0; i < 8; ++i) {
+    snprintf(path, sizeof path, "%s/%s", folder, names[i]);
+    if (i == 0) {
+      DiskImage *di = di_create_image(path, 174848);
+      unsigned char raw[16];
+      di_rawname_from_name(raw, "INTRO");
+      assert(di && !di_format(di, raw, (unsigned char *)"NS"));
+      ImageFile *out = di_open(di, raw, T_PRG, "wb");
+      assert(out && di_write(out, seq, sizeof seq) == sizeof seq && !di_close(out));
+      assert(!di_free_image(di));
+    } else {
+      FILE *f = fopen(path, "wb");
+      assert(f && fputs("LOCAL ONLY\r\nScene Library", f) >= 0 && !fclose(f));
+    }
+  }
+  SceneCatalog *c = scene_load(folder);
+  assert(c && !c->readonly && c->visible == 7);
+  scene_filter(c, SCENE_SOUND, "");
+  assert(c->visible == 3);
+  scene_filter(c, SCENE_TEXT, "SEQ");
+  assert(c->visible == 1);
+  scene_filter(c, SCENE_ALL, "party");
+  assert(c->visible == 1 && scene_annotate(c, &c->entries[c->rows[0]], 1, "demo party"));
+  scene_free(c);
+  strcpy(cfg_dldir, folder);
+  key(SDLK_F7, 0);
+  key(SDLK_g, 'g');
+  key(SDLK_F2, 0);
+  key(SDLK_F3, 0);
+  for (const char *str = "Releases"; *str; ++str) key(SDLK_a, *str);
+  key(SDLK_RETURN, 13);
+  key(SDLK_F5, 0);
+  key(SDLK_TAB, 9); /* disks */
+  key(SDLK_RETURN, 13);
+  key(SDLK_F6, 0);    /* leave Disk Studio */
+  click_at(656, 110); /* text */
+  key(SDLK_RETURN, 13);
+  key(SDLK_ESCAPE, 0); /* leave text preview */
+  key(SDLK_ESCAPE, 0);
+  key(SDLK_F12, 0);
+  orbit_show();
+  assert(!strcmp(cfg_dldir, folder) && kbd_focus == FOCUS_TERM);
+  c = scene_load(folder);
+  assert(c && !c->readonly);
+  scene_filter(c, SCENE_STAR, "releases");
+  assert(c->visible == 1);
+  SceneEntry *marked = &c->entries[c->rows[0]];
+  assert(scene_annotate(c, marked, 0, ""));
+  scene_filter(c, SCENE_STAR, "releases");
+  assert(!c->visible);
+  scene_free(c);
+  strcpy(cfg_dldir, old);
+  puts("Scene Library: categories, notes, favorites, Studio and local text preview passed");
 }
 
 static void member_checks(int argc, char **argv) {
@@ -297,16 +410,19 @@ static void member_checks(int argc, char **argv) {
   key(SDLK_ESCAPE, 0);
   signal_radio();
   assert(fsel->current == 3 && !strcmp(fsel->path, image) && !*signal_track());
-  snprintf(log, sizeof log, "%s/vsid.args", folder);
-  for (int i = 0; i < 150 && access(log, F_OK); ++i)
-    SDL_Delay(10);
-  SDL_Delay(20);
-  vice_poll();
-  fp = fopen(log, "rb");
-  assert(fp && fgets(actual, sizeof actual, fp));
-  fclose(fp);
-  snprintf(expected, sizeof expected, "%s\n", tune);
-  assert(!strcmp(expected, actual));
+  if (!music_native_sid()) {
+    snprintf(log, sizeof log, "%s/vsid.args", folder);
+    for (int i = 0; i < 150 && access(log, F_OK); ++i) SDL_Delay(10);
+    SDL_Delay(20);
+    vice_poll();
+    fp = fopen(log, "rb");
+    assert(fp && fgets(actual, sizeof actual, fp));
+    fclose(fp);
+    snprintf(expected, sizeof expected, "%s\n", tune);
+    assert(!strcmp(expected, actual));
+  } else {
+    assert(!music_play_sid(tune));
+  }
   cfg_vice[0] = 0;
   split_browser_checks(folder);
   SDL_keysym escape = {.sym = SDLK_ESCAPE};
@@ -1300,6 +1416,7 @@ int main(int argc, char **argv) {
   }
   files_check(argc, argv);
   member_checks(argc, argv);
+  catalog_checks();
   switch_tab(DIRECTORY);
   /* A real loopback call verifies address selection and per-board ANSI mode,
    * without contacting a public board or sending user credentials. */
@@ -1738,6 +1855,25 @@ int main(int argc, char **argv) {
     gfx_scrollup();
   }
   assert(gfx_history_rows == GFX_HISTORY_LIMIT);
+  /* Search via the real keyboard hook. History must not jump on cancel. */
+  int saved_font = gfx_get_font();
+  gfx_setfont(2);
+  memcpy(gfx_0400, "Party 1991", 10);
+  gfx_scrollup();
+  gfx_scrollup();
+  modified(SDLK_f, KMOD_META);
+  key(SDLK_p, 'p');
+  key(SDLK_a, 'a');
+  key(SDLK_r, 'r');
+  key(SDLK_t, 't');
+  key(SDLK_y, 'y');
+  key(SDLK_RETURN, 13);
+  assert(!kbd_getkey() && gfx_offset == gfx_maxoffset - 2 * cfg_columns);
+  modified(SDLK_f, KMOD_CTRL);
+  key(SDLK_ESCAPE, 0);
+  assert(!kbd_getkey() && gfx_offset == gfx_maxoffset - 2 * cfg_columns);
+  gfx_setfont(saved_font);
+  puts("Signal: Ctrl/Cmd+F wrapped history search, jump and cancel passed");
   char before[4096], after[4096];
   modified(SDLK_HOME, KMOD_CTRL | KMOD_SHIFT);
   assert(!kbd_getkey() && !gfx_offset);
@@ -1809,7 +1945,14 @@ int main(int argc, char **argv) {
     path_build_asset(module, sizeof module, "cgterm.xm");
     assert(music_init_terminal(64));
     assert(!music_play_local("/no/such/module.mod"));
-    assert(music_play_local(module) && music_is_playing());
+    const char *sid_path = getenv("CGTERM_TEST_SID");
+    if (music_native_sid() && sid_path) {
+      assert(music_play_sid(sid_path));
+      SDL_Delay(150);
+      assert(music_is_playing() && strstr(music_sid_title(), "Test tone"));
+      assert(!music_play_sid(module) && music_is_playing());
+    }
+    assert(music_play_local(module) && music_is_playing() && !*music_sid_title());
     radio_monitor_local(1);
     SDL_Delay(125);
     float bands[RADIO_BANDS];
@@ -1840,6 +1983,26 @@ int main(int argc, char **argv) {
     key(SDLK_ESCAPE, 0);
     signal_radio();
     assert(!strcmp(signal_track(), "Example.XM") && music_is_playing());
+    if (music_native_sid() && sid_path) {
+      snprintf(local, sizeof local, "%s/Media/AA folder/Test.sid", cfg_homedir);
+      source = fopen(sid_path, "rb");
+      dest = fopen(local, "wb");
+      assert(source && dest);
+      for (int c; (c = fgetc(source)) != EOF;) assert(fputc(c, dest) == c);
+      assert(!ferror(source) && !fclose(source) && !fclose(dest));
+      key(SDLK_PAGEDOWN, 0);
+      key(SDLK_p, 'p');
+      key(SDLK_p, 'p');
+      key(SDLK_ESCAPE, 0);
+      signal_radio();
+      assert(!strcmp(signal_track(), "Test.sid") && strstr(music_sid_title(), "Test tone"));
+      SDL_Delay(150);
+      key(SDLK_PAGEUP, 0);
+      key(SDLK_ESCAPE, 0);
+      signal_radio();
+      assert(!strcmp(signal_track(), "Example.XM") && !*music_sid_title());
+      puts("Native SID: track navigation, local dock, pause, resume and return to tracker passed");
+    }
     int volume = radio_info().volume;
     key(SDLK_o, 'o');
     key(SDLK_ESCAPE, 0);
@@ -1860,7 +2023,7 @@ int main(int argc, char **argv) {
     key(SDLK_ESCAPE, 0);
     signal_radio();
     assert(!*signal_track() && !music_is_playing());
-    puts("Radio: open SID via VSID, browse folders, XM, failed replacement, cancel, mute, volume and "
+    puts("Radio: browse folders, XM, failed replacement, cancel, mute, volume and "
          "stop passed");
 #endif
   }

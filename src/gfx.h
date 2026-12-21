@@ -5,7 +5,12 @@
 void gfx_set_top_provider(int (*provider)(void));
 int gfx_terminal_top(void);
 void gfx_scroll_view(int rows);
-
+/* Newest nonempty rows first, with their distance from the live top. */
+typedef struct {
+  char text[81];
+  int back;
+} GfxTextRow;
+int gfx_history_snapshot(GfxTextRow *out, int capacity);
 
 extern unsigned char *gfx_0400;
 extern unsigned char *gfx_d800;

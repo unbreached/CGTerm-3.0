@@ -4,6 +4,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include "signal_draw.h"
+#include "cp437font.h"
 #include "config.h"
 #include "paths.h"
 #include "signal_logo.h"
@@ -1136,4 +1137,23 @@ void studio(int x, int y, int width, int height, int platform, unsigned seed) {
     DOT(l + 4, t + 1, 7, 1, dark);
   }
 #undef DOT
+}
+
+/* Read-only scene previews use the original bitmap strikes. These byte
+ * streams never go through the terminal or its control-sequence parser. */
+void draw_scene_line(int x, int y, const unsigned char *line, int pet) {
+  const SDL_Surface *rom = gfx_petscii_rom();
+  if (pet && (!rom || rom->format->BytesPerPixel != 1 || rom->w < 256 || rom->h < 64)) return;
+  int sx = pet ? 2 : 1;
+  for (int i = 0; i < (pet ? 40 : 80) && line[i]; ++i) {
+    if (line[i] == 32) continue;
+    unsigned char c = pet ? screencode[line[i]] : line[i];
+    const unsigned char *g =
+        pet ? (const unsigned char *)rom->pixels + (c % 32) * 8 + (c / 32) * 8 * rom->pitch
+            : cp437_glyph(c);
+    for (int yy = 0; yy < 8; ++yy)
+      for (int xx = 0; xx < 8; ++xx)
+        if (pet ? g[yy * rom->pitch + xx] : (g[yy] & (0x80 >> xx)))
+          rect(x + (8 * i + xx) * sx, y + yy * 2, sx, 2, 0, pet ? 0xada6ff : DIM);
+  }
 }

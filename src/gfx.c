@@ -860,6 +860,26 @@ static void gfx_draw_status_row(void) {
   SDL_UpdateRect(gfx_screen, 0, 25 * charheight, gfx_width, charheight);
 }
 
+int gfx_history_snapshot(GfxTextRow *out, int capacity) {
+  if (!out || capacity <= 0 || cfg_columns < 1 || cfg_columns > 80) return 0;
+  resetcursor();
+  int n = 0;
+  for (int back = 1 - cfg_rows; back <= gfx_history_rows && n < capacity; ++back) {
+    int index = (history[history_slot].next + GFX_HISTORY_LIMIT - back) % GFX_HISTORY_LIMIT;
+    const unsigned char *line =
+        back > 0 ? history[history_slot].lines[index].chars : gfx_0400 - back * cfg_columns;
+    int last = 0;
+    for (int i = 0; i < cfg_columns; ++i) {
+      out[n].text[i] = screencode_to_ascii(line[i], font);
+      if (out[n].text[i] != ' ') last = i + 1;
+    }
+    if (!last) continue;
+    out[n].text[last] = 0;
+    out[n++].back = back;
+  }
+  return n;
+}
+
 /* Visible screen as text lines (trailing blanks trimmed), for the
  * clipboard. Returns the number of bytes written excluding the NUL. */
 int gfx_screen_to_text(char *out, size_t outsz) {

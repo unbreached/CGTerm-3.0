@@ -74,6 +74,7 @@ void studio(int x, int y, int width, int height, int platform, unsigned seed);
 void logo(int x, int y);
 void favorite_disk(int x, int y, int saved, int hot);
 void disk(int x, int y, int index);
+void draw_scene_line(int x, int y, const unsigned char *line, int pet);
 int draw_disk_name(int x, int y, const unsigned char raw[16], Uint32 color);
 int draw_thumbnail(int x, int y, int width, int height, const Thumbnail *image);
 int measure(const char *text, int size, enum Face face);

@@ -16,6 +16,7 @@ const char *signal_track(void);
 void signal_track_stop(void);
 void signal_track_volume(void);
 void signal_library(int restore);
+void signal_catalog(void);
 void signal_releases(void);
 void signal_vice(void);
 void signal_ultimate(const char *dir, const char *name);
@@ -25,6 +26,7 @@ int signal_script(const char *host, int port, int state);
 int signal_disk_prompt(const char *question, const char *info);
 int signal_replay(int can_record);
 void signal_help(void);
+void signal_find_text(void);
 int signal_choose(const char *title, const char *hint, const char *const *items, int count,
                   const char *confirm);
 #endif

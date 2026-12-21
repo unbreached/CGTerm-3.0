@@ -3,6 +3,15 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── SIGNAL 3.1.0-beta.3 · LOCAL PREVIEW ───
+
+- Find disks, programs, music and text in the Scene Library. Save file favorites and notes.
+- Show a recent download’s board while the matching transfer remains in memory.
+- Mark multiple PRG, SEQ and USR files and copy them as one edit. Use F2 to name the new disk.
+- Search the active terminal tab with Ctrl+F or Cmd+F, jump to a match or copy a line.
+- Pause local music and switch tracks in Radio. Add optional SIDLite playback for native audio builds.
+- Extend English, Swedish and German help. See docs/BETA3.md for testing notes.
+
 ─── SIGNAL 3.1.0-beta.2 · DECEMBER 2026 ───
 
 - Find commands and settings with Ctrl+K or Cmd+K. Switch directory layout with Ctrl+G or Cmd+G.

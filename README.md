@@ -1,4 +1,8 @@
-# CGTerm Signal 3.1.0-beta.2
+# CGTerm Signal 3.1.0-beta.3 preview
+
+This branch builds a local preview. Open **Files → Scene Library** with **F7**, then **G**. Mark a batch in Disk Studio with **M**, search a call with **Ctrl+F** or **Cmd+F**, and try the new local player in Radio. See the [Beta 3 guide and screenshots](docs/BETA3.md) and [website draft](docs/WEBSITE-SIGNAL-BETA3.md).
+
+## Published beta
 
 Beta 2 adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-beta-2).
 

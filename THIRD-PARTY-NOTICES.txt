@@ -84,3 +84,12 @@ See assets/fonts/LICENSES.txt for the fonts.
   C64 character ROM fonts (upper/lower .bmp, c64*.bin)
                           Commodore 64 character set, as used by
                           emulators and the original CGTerm
+
+Optional native SID playback
+----------------------------
+Builds made with SID_ENABLED=1 use libsidplayfp with SIDLite.
+Project: https://github.com/libsidplayfp/libsidplayfp
+Copyright 2011-2026 Leandro Nini and contributors.
+License: GNU General Public License, version 2 or later.
+The Mac preview includes libsidplayfp-COPYING under Resources/licenses.
+No C64 system ROM or third-party SID song is included by this feature.

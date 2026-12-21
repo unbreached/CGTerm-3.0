@@ -1,4 +1,6 @@
-# CGTerm Signal 3.1.0-beta.2
+# CGTerm Signal
+
+For the local Beta 3 preview, see the [new features and test steps](BETA3.md) and the [website draft](WEBSITE-SIGNAL-BETA3.md).
 
 This guide covers [Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2), including the gallery, command search and Disk Studio. See the [package and verification notes](BETA-TESTING.md) for what has been tested.
 

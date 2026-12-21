@@ -159,6 +159,10 @@ LIC="$RES/licenses"
 mkdir -p "$LIC"
 cp "$ROOT_DIR/LICENSE" "$LIC/CGTerm-LICENSE.txt"
 cp "$ROOT_DIR/THIRD-PARTY-NOTICES.txt" "$LIC/"
+if [ "${SID_ENABLED:-0}" = 1 ]; then
+  sid_license="${SID_LICENSE:-$(brew --prefix libsidplayfp)/COPYING}"
+  cp "$sid_license" "$LIC/libsidplayfp-COPYING"
+fi
 for formula in sdl12-compat sdl2-compat sdl3 libopenmpt mpg123 libogg libvorbis; do
   fdir="$(brew --prefix "$formula" 2>/dev/null || true)"
   [ -n "$fdir" ] && [ -d "$fdir" ] || continue

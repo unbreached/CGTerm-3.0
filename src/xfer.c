@@ -84,6 +84,28 @@ static const char *xfer_protocol_name(Protocol p) {
  * Never display the full path or embed control characters in log records. */
 static char recent[32][224];
 static unsigned recent_index, recent_count;
+/* Keep provenance in memory only, and use the actual filename after any
+ * collision was resolved. Don't attribute replaced files to the old BBS. */
+static struct {
+  char folder[256], name[256], board[128];
+  time_t modified;
+  long long size;
+} origins[32];
+
+const char *xfer_origin(const char *folder, const char *name) {
+  for (unsigned j = 0; j < recent_count; ++j) {
+    unsigned i = (recent_index + 31 - j) % 32;
+    if (!origins[i].board[0] || strcmp(folder, origins[i].folder) || strcmp(name, origins[i].name))
+      continue;
+    struct stat st;
+    char path[520];
+    snprintf(path, sizeof path, "%s/%s", folder, name);
+    if (!stat(path, &st) && st.st_mtime == origins[i].modified && st.st_size == origins[i].size)
+      return origins[i].board;
+    break;
+  }
+  return NULL;
+}
 
 int xfer_recent(const char **items) {
   for (unsigned i = 0; i < recent_count; ++i)
@@ -115,6 +137,7 @@ void xfer_log_result(const char *direction, const char *name, long bytes, unsign
   double secs = ms / 1000.0;
 
   if (!tm_info) return;
+  origins[recent_index].board[0] = 0;
   snprintf(recent[recent_index], sizeof recent[0],
            "%02d:%02d  %-4.4s  %-8.8s  %8ld B  %6.0f B/s  %-10.10s  %.100s",
            tm_info->tm_hour, tm_info->tm_min, direction, xfer_protocol_name(xfer_protocol),
@@ -1606,8 +1629,19 @@ int xfer_save_file_in_dir(char *filename) {
       snprintf(msgbuf, sizeof(msgbuf), "Saved %.200s (%s)", shown, sum);
     }
   }
+  unsigned slot = recent_index;
   xfer_log_result("recv", filename, xfer_saved_bytes, xfer_last_elapsed_ms,
                   xfer_fallback_note ? "ok (fallback folder)" : "ok");
+  struct stat saved;
+  if (recent_index != slot && !stat(name, &saved)) {
+    const char *actual = name + strlen(cfg_dldir) + 1;
+    snprintf(origins[slot].name, sizeof origins[slot].name, "%s", actual);
+    snprintf(origins[slot].folder, sizeof origins[slot].folder, "%s", cfg_dldir);
+    log_label(origins[slot].board, sizeof origins[slot].board,
+              cfg_connect_name[0] ? cfg_connect_name : cfg_host);
+    origins[slot].size = saved.st_size;
+    origins[slot].modified = saved.st_mtime;
+  }
   menu_draw_message_timed(msgbuf, 5000);
   return 1;
 }

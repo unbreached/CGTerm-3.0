@@ -31,6 +31,7 @@ void studio_close(DiskStudio *s) {
   while (s->depth)
     di_free_image(s->undo[--s->depth]);
   s->additions = 0;
+  s->basename[0] = 0;
 }
 
 static int matches(const char *text, const char *query) {
@@ -78,6 +79,7 @@ static int replace_view(DiskStudio *s, int side, const char *folder, const char 
   }
   view.disk = disk;
   int disk_changed = !!disk != !!s->pane[side].disk;
+  if (!s->additions) s->basename[0] = 0;
   clear_pane(&s->pane[side]);
   s->pane[side] = view;
   studio_filter(s, side);
@@ -132,24 +134,60 @@ int studio_image(DiskStudio *s, int side, const char *folder, const char *name) 
 
 int studio_swap(DiskStudio *s) {
   if (s->additions || !s->pane[0].disk || !s->pane[1].disk) return 0;
+  for (int i = 0; i < s->pane[0].count; ++i) s->pane[0].rows[i]->tagged = 0;
+  s->basename[0] = 0;
   StudioPane tmp = s->pane[0];
   s->pane[0] = s->pane[1];
   s->pane[1] = tmp;
   return 1;
 }
 
+int studio_marked(const DiskStudio *s) {
+  const StudioPane *left = &s->pane[0];
+  int marked = 0;
+  if (left->disk)
+    for (int i = 0; i < left->count; ++i) marked += !!left->rows[i]->tagged;
+  return marked;
+}
+
+int studio_name(DiskStudio *s, const char *stem) {
+  const char *ext = strrchr(s->pane[1].name, '.');
+  if (!ext || !stem || !*stem || strlen(stem) + strlen(ext) >= sizeof s->basename ||
+      strpbrk(stem, "/\\:*?\"<>|") || stem[0] == '.' || stem[0] == ' ' ||
+      strchr(". ", stem[strlen(stem) - 1]))
+    return 0;
+  for (const unsigned char *p = (const unsigned char *)stem; *p; ++p)
+    if (*p < 32 || *p == 127) return 0;
+  strcpy(s->basename, stem);
+  return 1;
+}
+
+/* A marked set is a single edit. Build the new disk privately so a name
+ * clash, invalid chain or full disk cannot commit only part of the batch. */
 StudioResult studio_copy(DiskStudio *s) {
   StudioPane *left = &s->pane[0], *right = &s->pane[1];
   if (!left->disk || !right->disk || (unsigned)left->selected >= (unsigned)left->count)
     return STUDIO_FAILED;
-  DirEntry *e = left->rows[left->selected];
-  if (!studio_source(e)) return STUDIO_FAILED;
-  if (!di_entry_info(right->disk, e->rawname, NULL, NULL, NULL, NULL)) return STUDIO_DUPLICATE;
-  unsigned char *data = NULL;
-  int bytes = di_read_entry(left->disk, e->rawname, e->type, (TrackSector){e->track, e->sector},
-                            e->size, &data);
-  DiskImage *next = di_stage_entry(right->disk, e->rawname, e->type, data, bytes);
-  free(data);
+  int marked = studio_marked(s);
+  DiskImage *next = NULL;
+  DirEntry *e = NULL;
+  for (int i = 0; i < left->count; ++i) {
+    if (marked ? !left->rows[i]->tagged : i != left->selected) continue;
+    e = left->rows[i];
+    DiskImage *base = next ? next : right->disk;
+    if (!studio_source(e) || !di_entry_info(base, e->rawname, NULL, NULL, NULL, NULL)) {
+      if (next) di_free_image(next);
+      return studio_source(e) ? STUDIO_DUPLICATE : STUDIO_FAILED;
+    }
+    unsigned char *data = NULL;
+    int bytes = di_read_entry(left->disk, e->rawname, e->type, (TrackSector){e->track, e->sector},
+                              e->size, &data);
+    DiskImage *staged = bytes > 0 ? di_stage_entry(base, e->rawname, e->type, data, bytes) : NULL;
+    free(data);
+    if (next) di_free_image(next);
+    if (!staged) return STUDIO_FAILED;
+    next = staged;
+  }
   if (!next) return STUDIO_FAILED;
   DiskImage *previous = right->disk;
   right->disk = NULL; /* retain this snapshot for Undo */
@@ -161,9 +199,12 @@ StudioResult studio_copy(DiskStudio *s) {
   if (s->depth == STUDIO_UNDO_DEPTH) {
     di_free_image(s->undo[0]);
     memmove(s->undo, s->undo + 1, (--s->depth) * sizeof *s->undo);
+    memmove(s->undo_count, s->undo_count + 1, s->depth * sizeof *s->undo_count);
   }
+  s->undo_count[s->depth] = marked ? marked : 1;
+  s->additions += s->undo_count[s->depth];
   s->undo[s->depth++] = previous;
-  ++s->additions;
+  for (int i = 0; i < left->count; ++i) left->rows[i]->tagged = 0;
   for (int i = 0; i < right->count; ++i)
     if (!memcmp(right->rows[i]->rawname, e->rawname, 16)) right->selected = i;
   return STUDIO_ADDED;
@@ -173,7 +214,7 @@ int studio_undo(DiskStudio *s) {
   StudioPane *p = &s->pane[1];
   if (!s->depth || !replace_view(s, 1, p->folder, p->name, s->undo[s->depth - 1])) return 0;
   --s->depth;
-  --s->additions;
+  s->additions -= s->undo_count[s->depth];
   return 1;
 }
 
@@ -181,6 +222,10 @@ int studio_output(const DiskStudio *s, char path[544]) {
   const StudioPane *p = &s->pane[1];
   const char *ext = strrchr(p->name, '.');
   if (!p->disk || !ext) return 0;
+  if (s->basename[0]) {
+    int length = snprintf(path, 544, "%s/%s%s", p->folder, s->basename, ext);
+    return length > 0 && length < 544;
+  }
   int n = snprintf(path, 544, "%s/%.*s-copy%s", p->folder, (int)(ext - p->name), p->name, ext);
   return n > 0 && n < 544;
 }

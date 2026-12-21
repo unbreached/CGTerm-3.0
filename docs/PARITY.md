@@ -96,6 +96,20 @@ The terminal accepts all 12 original flags, followed by optional `host [port]`.
 
 The inventory checks availability in source. It does not certify every shortcut on physical keyboards, every setting combination, live BBS compatibility or a native Windows installation.
 
+## Signal beta.3 preview
+
+| Where | Keys | Action |
+|---|---|---|
+| Desktop | F7, then G | Open Scene Library |
+| Scene Library | Tab, F2, F3, F5, F6 | Filter, favorite, edit note, refresh or change folder |
+| Disk Studio with two images | M, Ctrl/Cmd+A, Space | Mark a file, toggle all eligible files or copy the batch |
+| Disk Studio after copying | Ctrl/Cmd+Z, F2, Enter | Undo an edit, change output name or save a separate disk |
+| Terminal | Ctrl/Cmd+F | Search the screen and retained history for the active tab |
+| Terminal search | Ctrl/Cmd+C, Enter, Esc | Copy a line, jump or cancel |
+| Radio with a local track | PgUp, PgDn, P, R | Previous, next, pause/resume or random track |
+
+See the [Beta 3 preview guide](BETA3.md) for platform differences and limits.
+
 ## Signal beta.2 additions
 
 | Context | Command | Result |
@@ -109,7 +123,7 @@ The inventory checks availability in source. It does not certify every shortcut 
 | Desktop footer or Tools → Help & app | F11 or Updates | Compare stable and beta tags, check now or disable the launch check |
 | Settings → Devices & sessions | Back up library or Restore library | Review an unencrypted .cgtb file and merge new boards without login data |
 
-Signal stores `boardview` as `list` or `gallery`, `uitheme` as 0 through 4, and `tabrecovery` as 0 or 1. Tab recovery defaults to off. The gallery, themes and replay controls are documented in the [Signal guide](SIGNAL.md#new-in-the-local-preview).
+Signal stores `boardview` as `list` or `gallery`, `uitheme` as 0 through 4, and `tabrecovery` as 0 or 1. Tab recovery defaults to off. The gallery, themes and replay controls are documented in the [Signal guide](SIGNAL.md#new-in-beta-2).
 
 ## Signal additions
 

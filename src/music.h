@@ -12,3 +12,7 @@ int music_load_sfx_raw(void *buf, unsigned int len);
 void music_free_sfx(int id);
 void music_play_sfx(int id);
 int music_sfx_playing(void);
+int music_native_sid(void);
+int music_play_sid(const char *filename);
+const char *music_sid_title(void);
+void music_pause_local(int paused);

@@ -15,6 +15,8 @@
 #include "board_tabs.h"
 #include "replay.h"
 #include "library.h"
+#include "scene_catalog.h"
+#include "xfer.h"
 #include "releases.h"
 #include "config.h"
 #include "signal_draw.h"
@@ -39,7 +41,7 @@ enum { GO_BACK = 1, SAVE, REMOVE, FIRST = 10, PET = 30, ANSI, NOTES };
 typedef struct {
   int id, x, y, w, h;
 } Area;
-static Area areas[32];
+static Area areas[48];
 static int used, hover;
 static int area(int id, int x, int y, int w, int h) {
   if (used < (int)(sizeof areas / sizeof *areas)) areas[used++] = (Area){id, x, y, w, h};
@@ -84,7 +86,9 @@ enum {
   STUDIO_COPY,
   STUDIO_SWAP,
   STUDIO_UNDO,
-  STUDIO_QUIT
+  STUDIO_QUIT,
+  STUDIO_NAME,
+  STUDIO_MARK = 100
 };
 static int studio_target(int x, int y) { return x >= 480 && x < 900 && y >= 84 && y < 514; }
 
@@ -263,6 +267,92 @@ static int picker_match(const char *item, const char *filter) {
     if (!filter[i]) return 1;
   }
   return 0;
+}
+
+void signal_find_text(void) {
+  const int capacity = gfx_history_rows + cfg_rows;
+  GfxTextRow *rows = calloc(capacity, sizeof *rows);
+  int *matches = malloc(capacity * sizeof *matches);
+  if (!rows || !matches) goto finish;
+  int count = gfx_history_snapshot(rows, capacity);
+  enum { VISIBLE = 8 };
+  int first = 0, selected = 0, n = 0, refresh = 1, copied = 0;
+  char query[81] = "";
+  size_t cursor = 0;
+  while (start_dialog(T("Find in terminal", "Sök i terminalen", "Terminal durchsuchen"), 1)) {
+    if (refresh) {
+      n = first = selected = refresh = 0;
+      for (int i = 0; i < count; ++i)
+        if (picker_match(rows[i].text, query)) matches[n++] = i;
+    }
+    if (selected >= n) selected = n - 1;
+    if (selected < 0) selected = 0;
+    if (selected < first) first = selected;
+    if (selected >= first + VISIBLE) first = selected + 1 - VISIBLE;
+    field(9, 86, 122, 628, T("Search this tab", "Sök i denna flik", "Diesen Tab durchsuchen"),
+          query, 1, cursor);
+    char number[48];
+    snprintf(number, sizeof number, "%d / %d", n ? selected + 1 : 0, n);
+    right(873, 144, number, 15, MONO, MINT);
+    for (int j = first; j < n && j < first + VISIBLE; ++j) {
+      const GfxTextRow *r = rows + matches[j];
+      int y = 178 + 40 * (j - first), active = selected == j;
+      int hot = area(FIRST + j - first, 76, y, 806, 39);
+      if (active || hot) rect(76, y, 806, 38, 4, active ? SELECTED : SUBTLE);
+      if (active) rect(76, y, 3, 38, 0, ACCENT);
+      if (r->back > 0)
+        snprintf(number, sizeof number, "-%d", r->back);
+      else
+        strcpy(number, "Live");
+      right(151, y + 19, number, 13, MONO, r->back > 0 ? SOFT : MINT);
+      label(168, y + 19, r->text, 14, MONO, active ? ACCENT : INK, 703);
+    }
+    if (!n) label(90, 218, T("No matches", "Inga träffar", "Keine Treffer"), 16, UI, DIM, 690);
+    label(64, 544,
+          copied ? T("Line copied", "Rad kopierad", "Zeile kopiert")
+                 : T("Newest first    Up / Down  Select    Esc  Cancel",
+                     "Nyaste först    Upp / ner  Välj    Esc  Avbryt",
+                     "Neueste zuerst    Hoch / Runter  Wählen    Esc  Abbrechen"),
+          15, MONO, DIM, 830);
+    button(GO_BACK, 60, 148, T("Back", "Tillbaka", "Zurück"), SUBTLE);
+    if (n) {
+      button(REMOVE, 400, 205, T("Copy line", "Kopiera rad", "Zeile kopieren"), SUBTLE);
+      button(SAVE, 620, 280, T("Enter  Jump to line", "Enter  Gå till rad", "Enter  Zur Zeile"),
+             ACCENT);
+    }
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    copied = 0;
+    if (id >= FIRST && id < FIRST + VISIBLE)
+      selected = first + id - FIRST;
+    else if (n && id == SAVE) {
+      int back = rows[matches[selected]].back;
+      gfx_set_offset(gfx_maxoffset - (back > 0 ? back : 0) * cfg_columns);
+      break;
+    } else if (n && (id == REMOVE || (k.sym == SDLK_c && (k.mod & (KMOD_CTRL | KMOD_META)))))
+      copied = clipboard_copy_text(rows[matches[selected]].text);
+    else if (k.sym == SDLK_DOWN)
+      ++selected;
+    else if (k.sym == SDLK_UP)
+      --selected;
+    else if (k.sym == SDLK_PAGEUP)
+      selected -= VISIBLE;
+    else if (k.sym == SDLK_PAGEDOWN)
+      selected += VISIBLE;
+    else if (k.sym != SDLK_UNKNOWN) {
+      char old[81];
+      strcpy(old, query);
+      type_text(k, query, sizeof query, &cursor);
+      refresh = strcmp(old, query) != 0;
+    }
+  }
+  secret_clear(rows, capacity * sizeof *rows);
+finish:
+  free(matches);
+  free(rows);
+  gfx_set_offset(gfx_offset);
+  gfx_vbl();
 }
 
 static int choose_items(const char *title, const char *hint, const char *const *items, int count,
@@ -887,13 +977,15 @@ void signal_dialer(int preview) {
   modem_stop(&p);
 }
 
-static char local_track[256];
+static char local_track[256], local_folder[256];
+static int local_paused;
 const char *signal_track(void) { return local_track; }
 void signal_track_stop(void) {
   if (*local_track) {
     radio_monitor_local(0);
     music_stop();
-    local_track[0] = 0;
+    local_track[0] = local_folder[0] = 0;
+    local_paused = 0;
   }
 }
 void signal_track_volume(void) {
@@ -914,23 +1006,28 @@ static int tune_kind(const char *name) {
 
 static int play_tune(const char *folder, const char *name) {
   int type = tune_kind(name);
-  if (!type) return 0;
+  if (!type || strlen(name) >= sizeof local_track || strlen(folder) >= sizeof local_folder)
+    return 0;
   char path[640];
   struct stat st;
   int n = snprintf(path, sizeof path, "%s/%s", folder, name);
   if (n <= 0 || n >= (int)sizeof path || stat(path, &st) || !S_ISREG(st.st_mode) || st.st_size <= 0 ||
       st.st_size > 16 * 1024 * 1024)
     return 0;
-  if (type == SID_TUNE) {
+  if (type == SID_TUNE && !music_native_sid()) {
     if (!vice_start_sid(folder, name)) return 0;
     signal_track_stop();
     radio_stop();
     return 1;
   }
   int volume = (radio_info().volume * 128 + 50) / 100;
-  if (!music_init_terminal(volume) || !music_play_local(path)) return 0;
+  if (!music_init_terminal(volume)) return 0;
+  if (!(type == SID_TUNE ? music_play_sid(path) : music_play_local(path))) return 0;
   radio_stop();
-  snprintf(local_track, sizeof local_track, "%s", name);
+  if (folder != local_folder) strcpy(local_folder, folder);
+  strcpy(local_track, name);
+  local_paused = 0;
+  music_pause_local(0);
   signal_track_volume();
   radio_monitor_local(1);
   return 1;
@@ -949,6 +1046,44 @@ static Dir *music_listing(const char *path) {
     return NULL;
   }
   return list;
+}
+
+static int compare_track(const void *a, const void *b) {
+  return SDL_strcasecmp(*(const char *const *)a, *(const char *const *)b);
+}
+
+/* Refresh on demand so the next file can be a new download. Never launch
+ * a separate player merely by skipping tracks. */
+static int change_track(int direction) {
+  Dir *dir = music_listing(local_folder);
+  if (!dir) return 0;
+  const char **tracks = calloc(dir->numentries + 1, sizeof *tracks);
+  int ok = 0;
+  if (tracks) {
+    int count = 0;
+    for (DirEntry *e = dir->firstentry; e && count < dir->numentries; e = e->next) {
+      int kind = tune_kind(e->name);
+      if (!e->pseudo && e->type != T_DIR && kind && (kind != SID_TUNE || music_native_sid()))
+        tracks[count++] = e->name;
+    }
+    qsort(tracks, count, sizeof *tracks, compare_track);
+    int current = 0;
+    while (current < count && strcmp(tracks[current], local_track)) ++current;
+    if (count > (current < count)) {
+      int index;
+      if (!direction) {
+        index = SDL_GetTicks() % (count - (current < count));
+        if (index >= current) ++index;
+      } else if (current == count)
+        index = direction > 0 ? 0 : count - 1;
+      else
+        index = (current + direction + count) % count;
+      ok = play_tune(local_folder, tracks[index]);
+    }
+    free(tracks);
+  }
+  dir_free(dir);
+  return ok;
 }
 
 static int choose_music(void) {
@@ -986,7 +1121,8 @@ static int choose_music(void) {
     if (pick >= SONGS && pick < folders) {
       int sid = tune_kind(names[pick]) == SID_TUNE;
       int ok = play_tune(folder, names[pick]);
-      result = sid ? (ok ? MUSIC_VSID : MUSIC_BAD_SID) : (ok ? MUSIC_PLAYING : MUSIC_BAD_FILE);
+      result = sid && !music_native_sid() ? (ok ? MUSIC_VSID : MUSIC_BAD_SID)
+                                          : (ok ? MUSIC_PLAYING : MUSIC_BAD_FILE);
     } else if (pick >= 0) {
       char next[sizeof folder];
       strcpy(next, folder);
@@ -1020,7 +1156,17 @@ static int choose_music(void) {
 }
 
 void signal_radio(void) {
-  enum { COPY_URL = 4, MUTE, OPEN_MUSIC, CHANNEL = 40, LOCAL = RADIO_STATIONS };
+  enum {
+    COPY_URL = 4,
+    MUTE,
+    OPEN_MUSIC,
+    PREVIOUS = 32,
+    PAUSE_FILE,
+    NEXT_FILE,
+    RANDOM_FILE,
+    CHANNEL = 40,
+    LOCAL = RADIO_STATIONS
+  };
   static const char *names[RADIO_STATIONS] = {"Chiptune", "C64 SID", "Amiga MOD", "DOS"};
   int selected = *local_track ? LOCAL : radio_info().station, failed = 0, copied = 0;
   const char *message = NULL;
@@ -1046,17 +1192,47 @@ void signal_radio(void) {
       if ((on && i == r.station) || (local && i == LOCAL)) rect(x + 16, 153, 84, 3, 0, MINT);
     }
     if (files) {
-      L(174, 184, T("Music files", "Musikfiler", "Musikdateien"), 21, BOLD, INK);
-      L(174, 220, "MOD   XM   S3M   IT   SID", 16, CODE, MINT);
-      L(174, 257,
-        T("Tracker modules play here. SID files open in VSID.",
-          "Moduler spelas här. SID-filer öppnas i VSID.",
-          "Module spielen hier. SID-Dateien öffnen sich in VSID."),
-        15, UI, DIM);
-      L(174, 278,
-        T("For SID, install VSID alongside VICE.", "För SID, installera VSID bredvid VICE.",
-          "Für SID bitte VSID neben VICE installieren."),
-        15, UI, DIM);
+      if (local) {
+        label(174, 185, *music_sid_title() ? music_sid_title() : local_track, 18, CODE, INK, 610);
+        const char *names[] = {T("Prev", "Förra", "Zurück"),
+                               local_paused ? T("Resume", "Fortsätt", "Weiter")
+                                            : T("Pause", "Paus", "Pause"),
+                               T("Next", "Nästa", "Nächste"), T("Random", "Slump", "Zufall")};
+        for (int i = 0; i < 4; ++i) {
+          int x = 174 + i * 155, hot = area(PREVIOUS + i, x, 210, 145, 44);
+          panel(x, 210, 145, 44, 5, hot ? MINT : EDGE, local_paused && i == 1 ? SELECTED : SUBTLE);
+          label(x + (145 - measure(names[i], 15, CODE)) / 2, 232, names[i], 15, CODE,
+                hot || i == 1 ? ACCENT : INK, 140);
+        }
+        label(174, 277,
+              T("PgUp / PgDn   Track     P   Pause     R   Random",
+                "PgUp / PgDn   Låt     P   Paus     R   Slump",
+                "PgUp / PgDn   Titel     P   Pause     R   Zufall"),
+              14, MONO, DIM, 606);
+      } else {
+        L(174, 184, T("Music files", "Musikfiler", "Musikdateien"), 21, BOLD, INK);
+        L(174, 220, "MOD   XM   S3M   IT   SID", 16, CODE, MINT);
+        if (music_native_sid()) {
+          L(174, 257,
+            T("Built-in C64 playback   /   libsidplayfp", "Inbyggd C64-spelare   /   libsidplayfp",
+              "Integrierter C64-Player   /   libsidplayfp"),
+            15, UI, DIM);
+          L(174, 279,
+            T("Choose a local file with O.", "Välj en lokal fil med O.",
+              "Mit O eine lokale Datei wählen."),
+            14, MONO, PEACH);
+        } else {
+          L(174, 257,
+            T("Tracker modules play here. SID files open in VSID.",
+              "Moduler spelas här. SID-filer öppnas i VSID.",
+              "Module spielen hier. SID-Dateien öffnen sich in VSID."),
+            15, UI, DIM);
+          L(174, 278,
+            T("For SID, install VSID alongside VICE.", "För SID, installera VSID bredvid VICE.",
+              "Für SID bitte VSID neben VICE installieren."),
+            15, UI, DIM);
+        }
+      }
     } else {
       L(174, 184, station->name, 21, BOLD, INK);
       right(786, 184, "MP3  /  HTTPS", 14, MONO, DIM);
@@ -1083,11 +1259,12 @@ void signal_radio(void) {
     panel(174, 302, 612, 120, 4, SELECT_EDGE, BASE);
     copper(174, 302, 612, VIOLET);
     int error = failed || (!files && r.state == RADIO_ERROR);
-    const char *state = error   ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
-                        : local ? T("Playing", "Spelar", "Wiedergabe")
-                        : live  ? "LIVE"
-                        : on    ? T("Buffering", "Buffrar", "Puffern")
-                                : T("Stopped", "Stoppad", "Gestoppt");
+    const char *state = error ? T("Unavailable", "Ej tillgänglig", "Nicht verfügbar")
+                        : local && local_paused ? T("Paused", "Pausad", "Pausiert")
+                        : local                 ? T("Playing", "Spelar", "Wiedergabe")
+                        : live                  ? "LIVE"
+                        : on                    ? T("Buffering", "Buffrar", "Puffern")
+                                                : T("Stopped", "Stoppad", "Gestoppt");
     L(190, 324, state, 14, CODE, error ? RED : live || local ? ACCENT : SOFT);
     const RadioStation *display = on || error ? &stations[r.station] : station;
     right(768, 324, local || !display ? T("LOCAL", "LOKALT", "LOKAL") : display->host, 14, MONO, MINT);
@@ -1137,7 +1314,19 @@ void signal_radio(void) {
     if (id == GO_BACK) return;
     int activate = id == SAVE || key.sym == SDLK_SPACE;
     if (id || key.sym != SDLK_UNKNOWN) message = NULL;
-    if (id == OPEN_MUSIC || key.sym == SDLK_o || (activate && files && !local)) {
+    if (local && files && (id == PAUSE_FILE || key.sym == SDLK_p)) {
+      local_paused = !local_paused;
+      music_pause_local(local_paused);
+    } else if (local && files &&
+               (id == PREVIOUS || id == NEXT_FILE || id == RANDOM_FILE || key.sym == SDLK_PAGEUP ||
+                key.sym == SDLK_PAGEDOWN || key.sym == SDLK_r)) {
+      int direction = id == PREVIOUS || key.sym == SDLK_PAGEUP      ? -1
+                      : id == NEXT_FILE || key.sym == SDLK_PAGEDOWN ? 1
+                                                                    : 0;
+      if (!change_track(direction))
+        message = T("No other playable track at that position.",
+                    "Ingen spelbar låt på den platsen.", "Kein spielbarer Titel an dieser Stelle.");
+    } else if (id == OPEN_MUSIC || key.sym == SDLK_o || (activate && files && !local)) {
       int result = choose_music();
       if (result == MUSIC_CANCEL) continue;
       failed = copied = 0;
@@ -1870,7 +2059,7 @@ static void open_tune(void) {
   if (!type) return;
   if (!play_tune(fsel->path, selected_media(fsel)->name))
     menu_draw_message_timed(
-        type == SID_TUNE
+        type == SID_TUNE && !music_native_sid()
             ? T("VSID not found. Check the VICE installation.", "VSID saknas. Kontrollera VICE.",
                 "VSID fehlt. VICE prüfen.")
             : T("Cannot play this module.", "Kan inte spela modulen.", "Modul nicht abspielbar."),
@@ -2029,7 +2218,16 @@ static void studio_pane(DiskStudio *s, int side, int focus, int dropping) {
       char file[64], size[48];
       fs_petscii_name_to_display(e->name, file, sizeof file);
       snprintf(size, sizeof size, "%s  %u", dir_type[e->type & 7], e->size);
-      label(x + 27, y + 19, file, 15, CODE, !side && !studio_source(e) ? SOFT : ink, 248);
+      if (draggable) {
+        int over = area(STUDIO_MARK + i, x + 17, y, 34, 39);
+        panel(x + 24, y + 11, 16, 16, 3, over || e->tagged ? ACCENT : OUTLINE, BASE);
+        if (e->tagged) rect(x + 27, y + 14, 10, 10, 2, ACCENT);
+      }
+      label(x + (draggable ? 52 : 27), y + 19, file, 15, CODE,
+            e->tagged                    ? ACCENT
+            : !side && !studio_source(e) ? SOFT
+                                         : ink,
+            230);
       right(x + 395, y + 19, size, 14, MONO, SOFT);
     } else {
       int image = studio_format(e->name);
@@ -2077,9 +2275,36 @@ static void studio_saved(FileSelector *fs, const char *folder, const char *path)
   dir_free(updated);
 }
 
-static void disk_studio(void) {
+static void studio_edit_name(DiskStudio *s) {
+  char stem[256], path[544];
+  if (!studio_output(s, path)) return;
+  const char *leaf = file_leaf(path), *ext = strrchr(leaf, '.');
+  if (!ext) return;
+  snprintf(stem, sizeof stem, "%.*s", (int)(ext - leaf), leaf);
+  size_t cursor = strlen(stem);
+  int invalid = 0;
+  while (start(T("Save copy as", "Spara kopia som", "Kopie speichern unter"))) {
+    field(9, 174, 231, 540, T("Disk name", "Disknamn", "Diskname"), stem, 1, cursor);
+    L(722, 253, ext, 16, CODE, MINT);
+    L(174, 307, s->pane[1].folder, 14, MONO, DIM);
+    buttons(invalid ? T("Choose a valid filename.", "Välj ett giltigt namn.", "Ungültiger Name.")
+                    : T("Files are never overwritten.", "Filer skrivs aldrig över.",
+                        "Dateien werden nie überschrieben."),
+            T("Use name", "Använd namn", "Übernehmen"), invalid);
+    SDL_keysym key;
+    int id = read_event(&key);
+    if (id == GO_BACK) break;
+    if (id == SAVE) {
+      if (studio_name(s, stem)) break;
+      invalid = 1;
+    } else if (key.sym != SDLK_UNKNOWN)
+      type_text(key, stem, sizeof stem, &cursor);
+  }
+}
+
+static void disk_studio(FileSelector *browser) {
   DiskStudio s = {0};
-  if (!studio_begin(&s, fsel)) {
+  if (!studio_begin(&s, browser)) {
     menu_draw_message_timed(
         T("Cannot open folder.", "Kan inte läsa mappen.", "Ordner nicht verfügbar."), 1200);
     goto finish;
@@ -2095,7 +2320,8 @@ static void disk_studio(void) {
     int dropping = drag.active && studio_target(drag.x, drag.y);
     studio_pane(&s, 0, focus, 0);
     studio_pane(&s, 1, focus, dropping);
-    int can_copy = ready && left->count && studio_source(left->rows[left->selected]);
+    int marked = studio_marked(&s);
+    int can_copy = ready && left->count && (marked || studio_source(left->rows[left->selected]));
     if (ready && !s.additions && !confirm) {
       int hot = area(STUDIO_SWAP, 602, 31, 218, 38);
       panel(602, 31, 218, 38, 5, hot ? MINT : EDGE, SUBTLE);
@@ -2103,17 +2329,25 @@ static void disk_studio(void) {
             hot ? MINT : INK, 197);
     } else if (s.additions) {
       studio_output(&s, output);
-      right(477, 50, T("Save as", "Spara som", "Speichern als"), 14, MONO, SOFT);
+      int hot = area(STUDIO_NAME, 321, 29, 515, 42);
+      panel(321, 29, 515, 42, 4, hot ? MINT : EDGE, SUBTLE);
+      right(477, 50, T("F2  Save as", "F2  Spara som", "F2  Speichern als"), 14, MONO, SOFT);
       label(492, 50, file_leaf(output), 15, CODE, ACCENT, 343);
     }
     char instruction[160] = "";
-    if (can_copy) {
+    if (marked) {
+      snprintf(instruction, sizeof instruction,
+               T("%d marked    M  Toggle    Ctrl+A  All / none    Space  Copy batch",
+                 "%d valda    M  Markera    Ctrl+A  Alla / inga    Mellanslag  Kopiera",
+                 "%d markiert    M  Markieren    Ctrl+A  Alle / keine    Leertaste  Kopieren"),
+               marked);
+    } else if (can_copy) {
       char file[64];
       fs_petscii_name_to_display(left->rows[left->selected]->name, file, sizeof file);
       snprintf(instruction, sizeof instruction,
-               T("Drag %s to the right or press Space to copy it.",
-                 "Dra %s åt höger eller tryck mellanslag för att kopiera.",
-                 "%s nach rechts ziehen oder mit Leertaste kopieren."),
+               T("M  Mark files     Space  Copy     or drag %s to the right.",
+                 "M  Markera     Mellanslag  Kopiera     eller dra %s åt höger.",
+                 "M  Markieren     Leertaste  Kopieren     oder %s ziehen."),
                file);
     }
     const char *hint =
@@ -2197,6 +2431,29 @@ static void disk_studio(void) {
                    "Kopie vor dem Tauschen speichern oder verwerfen.");
       continue;
     }
+    if (s.additions && (id == STUDIO_NAME || k.sym == SDLK_F2)) {
+      studio_edit_name(&s);
+      status = NULL;
+      continue;
+    }
+    if (ready && k.sym == SDLK_a && (k.mod & (KMOD_CTRL | KMOD_META))) {
+      int all = 1;
+      for (int i = 0; i < left->count; ++i)
+        if (studio_source(left->rows[i]) && !left->rows[i]->tagged) all = 0;
+      for (int i = 0; i < left->count; ++i)
+        left->rows[i]->tagged = !all && studio_source(left->rows[i]);
+      focus = 0;
+      status = NULL;
+      continue;
+    }
+    if (ready && ((id >= STUDIO_MARK && id < STUDIO_MARK + STUDIO_ROWS) || k.sym == SDLK_m)) {
+      focus = 0;
+      if (id >= STUDIO_MARK) left->selected = left->first + id - STUDIO_MARK;
+      if (left->count && studio_source(left->rows[left->selected]))
+        left->rows[left->selected]->tagged ^= 1;
+      status = NULL;
+      continue;
+    }
     if (s.depth && (id == STUDIO_UNDO || k.sym == SDLK_BACKSPACE ||
                     (k.sym == SDLK_z && (k.mod & (KMOD_CTRL | KMOD_META))))) {
       status =
@@ -2205,10 +2462,10 @@ static void disk_studio(void) {
     }
     if (id == SAVE && s.additions) {
       if (studio_output(&s, output) && di_export_new(right_pane->disk, output)) {
-        studio_saved(fsel, right_pane->folder, output);
+        studio_saved(browser, right_pane->folder, output);
         break;
       }
-      status = T("Cannot save. Check for an existing copy or a read-only folder.",
+      status = T("Cannot save. Try F2 for another name or check folder permissions.",
                  "Kan inte spara. Finns kopian redan eller är mappen skrivskyddad?",
                  "Kopie bereits vorhanden oder Ordner schreibgeschützt.");
       continue;
@@ -2217,16 +2474,16 @@ static void disk_studio(void) {
       if (!can_copy) continue;
       StudioResult result = studio_copy(&s);
       focus = 0;
-      status =
-          result == STUDIO_ADDED
-              ? T("File added. Enter saves a new disk.", "Filen är tillagd. Enter sparar en ny disk.",
-                  "Datei hinzugefügt. Enter speichert die Kopie.")
-          : result == STUDIO_DUPLICATE
-              ? T("This name already exists on the right disk.", "Namnet finns redan på höger disk.",
-                  "Name auf der rechten Disk bereits vorhanden.")
-              : T("Cannot copy. Check source and free space.",
-                  "Kan inte kopiera. Kontrollera källan och ledigt utrymme.",
-                  "Kopieren fehlgeschlagen. Quelle und Platz prüfen.");
+      status = result == STUDIO_ADDED ? T("Ready. F2 changes the name. Enter saves the copy.",
+                                          "Klart. F2 byter namn. Enter sparar kopian.",
+                                          "Fertig. F2  Name ändern. Enter  Kopie speichern.")
+               : result == STUDIO_DUPLICATE
+                   ? T("This name already exists on the right disk.",
+                       "Namnet finns redan på höger disk.",
+                       "Name auf der rechten Disk bereits vorhanden.")
+                   : T("Cannot copy. Check source and free space.",
+                       "Kan inte kopiera. Kontrollera källan och ledigt utrymme.",
+                       "Kopieren fehlgeschlagen. Quelle und Platz prüfen.");
       continue;
     }
     if (id == STUDIO_PARENT || id == STUDIO_PARENT + 1 ||
@@ -2280,7 +2537,8 @@ static void disk_studio(void) {
   }
 finish:
   studio_close(&s);
-  fs_draw(fsel);
+  if (browser != fsel) return;
+  fs_draw(browser);
   gfx_set_offset(gfx_offset);
   gfx_vbl();
 }
@@ -2310,10 +2568,7 @@ static void open_c64(void) {
   gfx_set_offset(gfx_offset);
   gfx_vbl();
 }
-static void open_vice(void) {
-  DirEntry *file = vice_media(fsel);
-  if (!file) return;
-  int image = fsel->dir->blocksfree >= 0;
+static void confirm_vice(const char *folder, DirEntry *file, int image) {
   char name[64];
   if (image) fs_petscii_name_to_display(file->name, name, sizeof name);
   if (!vice_valid(vice_path())) signal_vice();
@@ -2321,7 +2576,7 @@ static void open_vice(void) {
   while (vice_valid(vice_path()) && start("VICE")) {
     L(174, 153, T("Open in VICE?", "Öppna i VICE?", "In VICE öffnen?"), 23, BOLD, INK);
     label(174, 214, image ? name : file->name, 17, CODE, ACCENT, 610);
-    label(174, 254, fsel->path, 14, MONO, DIM, 610);
+    label(174, 254, folder, 14, MONO, DIM, 610);
     if (image)
       L(174, 365,
         T("Run this PRG with the disk attached read-only.", "Kör programmet med skrivskyddad disk.",
@@ -2350,15 +2605,388 @@ static void open_vice(void) {
         int valid =
             n >= 3 && n <= 65538 && (n < 4 || (memcmp(data, "PSID", 4) && memcmp(data, "RSID", 4)));
         free(data);
-        if (valid && vice_start_member(fsel->path, file->rawname)) break;
-      } else if (vice_start(fsel->path, file->name))
+        if (valid && vice_start_member(folder, file->rawname)) break;
+      } else if (vice_start(folder, file->name))
         break;
       failed = 1;
     }
   }
+}
+
+static void open_vice(void) {
+  DirEntry *file = vice_media(fsel);
+  if (!file) return;
+  confirm_vice(fsel->path, file, fsel->dir->blocksfree >= 0);
   fs_draw(fsel);
   gfx_set_offset(gfx_offset);
   gfx_vbl();
+}
+
+/* Keep the local text preview separate from the live terminal and SEQ sender. */
+static void scene_text(const SceneCatalog *c, const DirEntry *file) {
+  char path[512];
+  snprintf(path, sizeof path, "%s/%s", c->folder, file->name);
+  FILE *fp = fopen(path, "rb");
+  if (!fp) return;
+  enum { LIMIT = 4096, PAGE = 24 };
+  unsigned char (*lines)[81] = calloc(LIMIT, 81);
+  if (!lines) {
+    fclose(fp);
+    return;
+  }
+  int pet = !SDL_strcasecmp(strrchr(file->name, '.'), ".seq");
+  int row = 0, col = 0, prev = 0, b, offset = 0, budget = 256 * 1024;
+  while (row < LIMIT && budget-- && (b = fgetc(fp)) != EOF) {
+    if (b == '\r' || b == '\n') {
+      if (!(b == '\n' && prev == '\r')) ++row;
+      col = 0;
+    } else if (b >= 32 && (!pet || b < 128 || b >= 160)) {
+      if (col == (pet ? 40 : 80)) {
+        col = 0;
+        if (++row == LIMIT) break;
+      }
+      lines[row][col++] = (unsigned char)b;
+    }
+    prev = b;
+  }
+  fclose(fp);
+  int count = row + (col > 0);
+  while (start_dialog(pet ? "PETSCII   /   SEQ" : "CP437   /   NFO", 1)) {
+    if (offset > count - PAGE) offset = count - PAGE;
+    if (offset < 0) offset = 0;
+    rect(136, 96, 688, 406, 4, pet ? 0x26206b : BLACK);
+    for (int i = 0; i < PAGE && offset + i < count; ++i)
+      draw_scene_line(160, 107 + 16 * i, lines[offset + i], pet);
+    label(64, 545, file->name, 15, MONO, MINT, 580);
+    if (row >= LIMIT || budget < 0)
+      right(897, 545, T("Preview truncated", "Förkortad visning", "Vorschau gekürzt"), 14, MONO,
+            PEACH);
+    button(GO_BACK, 60, 170, back_text(), SUBTLE);
+    button(8, 553, 166, "PgUp", SUBTLE);
+    button(9, 734, 166, "PgDn", SUBTLE);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == 8 || k.sym == SDLK_PAGEUP) offset -= PAGE;
+    if (id == 9 || k.sym == SDLK_PAGEDOWN) offset += PAGE;
+    if (k.sym == SDLK_UP) --offset;
+    if (k.sym == SDLK_DOWN) ++offset;
+    if (k.sym == SDLK_HOME) offset = 0;
+    if (k.sym == SDLK_END) offset = count;
+  }
+  free(lines);
+}
+
+static int scene_note_form(SceneCatalog *c, SceneEntry *e) {
+  SceneNote *saved = e->mark >= 0 ? &c->notes[e->mark] : NULL;
+  char value[192] = "";
+  if (saved) strcpy(value, saved->note);
+  size_t cursor = strlen(value);
+  while (start(T("File note", "Filanteckning", "Dateinotiz"))) {
+    label(174, 170, e->file->name, 17, CODE, ACCENT, 610);
+    field(9, 174, 257, 610, T("Note", "Anteckning", "Notiz"), value, 1, cursor);
+    buttons(T("Saved locally in your Signal profile.", "Sparas lokalt i din Signal-profil.",
+              "Lokal im Signal-Profil gespeichert."),
+            T("Save", "Spara", "Speichern"), 0);
+    SDL_keysym k;
+    int id = read_event(&k);
+    if (id == GO_BACK) break;
+    if (id == SAVE) return scene_annotate(c, e, saved && saved->star, value);
+    if (k.sym != SDLK_UNKNOWN) type_text(k, value, sizeof value, &cursor);
+  }
+  return 1;
+}
+
+static int scene_change_folder(char folder[256]) {
+  char path[256];
+  strcpy(path, folder);
+  for (;;) {
+    Dir *dir = music_listing(path);
+    if (!dir) return 0;
+    const char **names = calloc(dir->numentries + 4, sizeof *names);
+    if (!names) {
+      dir_free(dir);
+      return 0;
+    }
+    names[0] = T("Use this folder", "Använd mappen", "Ordner verwenden");
+    names[1] = T("[..]  Parent folder", "[..]  En nivå upp", "[..]  Übergeordneter Ordner");
+    names[2] = T("[~]   Home", "[~]   Hem", "[~]   Benutzerordner");
+    int n = 3;
+    for (DirEntry *e = dir->firstentry; e && n < dir->numentries + 3; e = e->next)
+      if (!e->pseudo && e->type == T_DIR && e->name && !path_is_disk_image(e->name))
+        names[n++] = e->name;
+    int id = choose_items(T("Choose folder", "Välj mapp", "Ordner wählen"), path, names, n,
+                          T("Open", "Öppna", "Öffnen"), 1);
+    int ok = 1;
+    if (id == 0) strcpy(folder, path);
+    if (id == 1) ok = cfg_change_dir(path, "..");
+    if (id == 2) {
+      ok = cfg_homedir && strlen(cfg_homedir) < sizeof path;
+      if (ok) strcpy(path, cfg_homedir);
+    }
+    if (id >= 3) ok = fs_subfolder(path, names[id]);
+    free(names);
+    dir_free(dir);
+    if (id <= 0 || !ok) return id == 0;
+  }
+}
+
+static void catalog_disk(SceneCatalog *c, SceneEntry *e) {
+  FileSelector *browser = fs_new("Disk Studio", c->folder, 1);
+  if (!browser) return;
+  if (browser->dir && !strcmp(browser->path, c->folder)) {
+    int pos = 0;
+    for (DirEntry *f = browser->dir->firstentry; f; f = f->next, ++pos) {
+      if (!f->pseudo && f->name && !strcmp(f->name, e->file->name)) {
+        browser->current = pos;
+        disk_studio(browser);
+        break;
+      }
+    }
+  }
+  fs_free(browser);
+}
+
+static const char *scene_action(enum SceneKind kind) {
+  switch (kind) {
+  case SCENE_DISK:
+    return "Disk Studio";
+  case SCENE_RUN:
+    return T("Open in VICE", "Öppna i VICE", "In VICE öffnen");
+  case SCENE_SOUND:
+    return T("Play music", "Spela musik", "Musik spielen");
+  default:
+    return T("Preview", "Förhandsvisa", "Vorschau");
+  }
+}
+
+static int catalog_offset(const char *text, int size, enum Face face, int width, Uint32 since) {
+  int distance = measure(text, size, face) - width;
+  if (distance <= 0) return 0;
+  int phase = ((SDL_GetTicks() - since) / 32) % (2 * distance + 80);
+  int offset = phase <= distance + 40 ? phase - 40 : 2 * distance + 80 - phase;
+  return offset < 0 ? 0 : offset > distance ? distance : offset;
+}
+
+void signal_catalog(void) {
+  enum { GROUP = 40, CHANGE = 50, RELOAD, STAR, NOTE, VICE_OPEN, SEND, VISIBLE = 7 };
+  const char *groups[] = {T("All", "Alla", "Alle"),
+                          T("Disks", "Diskar", "Disks"),
+                          T("Programs", "Program", "Programme"),
+                          T("Music", "Musik", "Musik"),
+                          T("Text", "Text", "Text"),
+                          T("Favorites", "Favoriter", "Favoriten")};
+  const Uint32 colors[] = {INK, MINT, VIOLET, ACCENT, PEACH, ACCENT};
+  char folder[256], query[80] = "", path[280];
+  snprintf(folder, sizeof folder, "%s", cfg_dldir);
+  if (path_is_disk_image(folder)) cfg_change_dir(folder, "..");
+  SceneCatalog *c = scene_load(folder);
+  if (!c && cfg_homedir) {
+    c = scene_load(cfg_homedir);
+    if (c) strcpy(folder, c->folder);
+  }
+  if (!c) {
+    menu_draw_message_timed(T("Cannot read folder", "Kan inte läsa mapp", "Ordner nicht lesbar"),
+                            1200);
+    return;
+  }
+  size_t cursor = 0;
+  int selected = 0, first = 0, group = SCENE_ALL;
+  int last = -1;
+  Uint32 since = SDL_GetTicks();
+  const char *status = NULL;
+  while (start_dialog(T("Scene Library", "Scenbibliotek", "Scene-Bibliothek"), 1)) {
+    const char *where = browser_path(c->folder, path);
+    while (*where && measure(where, 14, MONO) > 324) where += next_char(where, 0);
+    int over = area(CHANGE, 440, 29, 379, 43);
+    panel(440, 29, 379, 43, 4, over ? MINT : EDGE, PANEL);
+    icon(451, 40, FOLDER, PEACH);
+    label(483, 51, where, 14, MONO, over ? ACCENT : INK, 326);
+    for (int i = 0; i < SCENE_KINDS; ++i) {
+      int x = 70 + 137 * i, hot = area(GROUP + i, x, 93, 134, 43);
+      if (hot || i == group) rect(x, 93, 134, 43, 4, i == group ? SELECTED : SUBTLE);
+      if (i == group) rect(x + 11, 133, 112, 3, 0, colors[i]);
+      label(x + (134 - measure(groups[i], 15, CODE)) / 2, 114, groups[i], 15, CODE,
+            i == group ? colors[i] : DIM, 131);
+    }
+    field(9, 83, 171, 423,
+          T("Find a file or note", "Sök fil eller anteckning", "Datei oder Notiz suchen"), query, 1,
+          cursor);
+    char info[96];
+    if (selected >= c->visible) selected = c->visible - 1;
+    if (selected < 0) selected = 0;
+    if (selected < first) first = selected;
+    if (selected >= first + VISIBLE) first = selected - VISIBLE + 1;
+    snprintf(info, sizeof info, "%d/%d", c->visible ? selected + 1 : 0, c->visible);
+    right(595, 193, info, 13, MONO, MINT);
+    for (int i = first; i < c->visible && i < first + VISIBLE; ++i) {
+      SceneEntry *item = c->entries + c->rows[i];
+      DirEntry *f = item->file;
+      const char *ext = strrchr(f->name, '.') + 1;
+      int y = 225 + 39 * (i - first), active = selected == i;
+      int hot = area(FIRST + i - first, 80, y, 520, 38);
+      if (active || hot) rect(80, y, 520, 38, 4, active ? SELECTED : SUBTLE);
+      Uint32 tint = colors[item->kind];
+      if (active) rect(80, y + 3, 3, 32, 0, tint);
+      char type[6] = {0};
+      for (int j = 0; ext[j] && j < 5; j++) type[j] = toupper((unsigned char)ext[j]);
+      label(94, y + 19, type, 14, CODE, tint, 47);
+      label(148, y + 19, f->name, 15, MONO, active ? INK : DIM, 414);
+      if (item->mark >= 0 && c->notes[item->mark].star) icon(568, y + 9, FLOPPY_FILLED, ACCENT);
+    }
+    if (!c->visible) {
+      label(92, 276, T("No matching files", "Inga matchande filer", "Keine passenden Dateien"), 17,
+            BOLD, INK, 450);
+      label(92, 313,
+            T("Choose another folder above.", "Välj en annan mapp ovan.",
+              "Oben einen anderen Ordner wählen."),
+            14, MONO, SOFT, 470);
+    }
+    if (last != selected) {
+      last = selected;
+      since = SDL_GetTicks();
+    }
+    SceneEntry *e = c->visible ? c->entries + c->rows[selected] : NULL;
+    DirEntry *file = e ? e->file : NULL;
+    SceneNote *saved = e && e->mark >= 0 ? c->notes + e->mark : NULL;
+    int star = saved && saved->star;
+    rect(613, 153, 1, 340, 0, EDGE);
+    if (e) {
+      Uint32 tint = colors[e->kind];
+      if (e->kind == SCENE_DISK)
+        disk(633, 158, 1);
+      else if (e->kind == SCENE_RUN)
+        computer_icon(633, 157, PLATFORM_C64);
+      else
+        icon(639, 164, e->kind == SCENE_SOUND ? RADIO_ICON : TERMINAL, tint);
+      label(681, 175, groups[e->kind], 15, CODE, tint, 145);
+      int hot = area(STAR, 828, 147, 54, 53);
+      favorite_disk(836, 155, star, hot);
+      scrolling_label(636, 215, file->name, 16, BOLD, INK, 238,
+                      catalog_offset(file->name, 16, BOLD, 238, since));
+      snprintf(info, sizeof info, "%u B", file->size);
+      label(636, 242, info, 14, MONO, SOFT, 232);
+      const char *source = xfer_origin(c->folder, file->name);
+      label(636, 270, source ? source : T("Local file", "Lokal fil", "Lokale Datei"), 14, MONO,
+            MINT, 235);
+      rect(636, 292, 237, 1, 0, EDGE);
+      hot = area(NOTE, 627, 302, 252, 71);
+      label(636, 319, T("F3   Edit note", "F3   Anteckning", "F3   Notiz ändern"), 14, CODE,
+            hot ? ACCENT : PEACH, 236);
+      if (saved && *saved->note)
+        scrolling_label(636, 349, saved->note, 14, MONO, DIM, 236,
+                        catalog_offset(saved->note, 14, MONO, 236, since));
+      if (vice_format(file->name)) {
+        hot = area(VICE_OPEN, 633, 390, 240, 40);
+        panel(633, 390, 240, 40, 4, hot ? ACCENT : EDGE, SUBTLE);
+        label(648, 410, "F8   VICE", 15, CODE, INK, 206);
+      }
+      if (ultimate_media(file->name)) {
+        hot = area(SEND, 633, 444, 240, 40);
+        panel(633, 444, 240, 40, 4, hot ? ACCENT : EDGE, SUBTLE);
+        label(648, 464, T("F9   Send to C64", "F9   Skicka till C64", "F9   An C64 senden"), 15,
+              CODE, INK, 213);
+      }
+    }
+    label(62, 543,
+          status ? status
+                 : T("Tab  Filter     F2  Favorite     F5  Refresh     F6  Folder",
+                     "Tab  Filter     F2  Favorit     F5  Läs om     F6  Mapp",
+                     "Tab  Filter     F2  Favorit     F5  Aktualisieren     F6  Ordner"),
+          14, MONO, status ? PEACH : DIM, 826);
+    button(GO_BACK, 60, 170, back_text(), SUBTLE);
+    button(RELOAD, 245, 180, T("F5  Refresh", "F5  Läs om", "F5  Neu laden"), SUBTLE);
+    if (e) button(SAVE, 607, 293, scene_action(e->kind), ACCENT);
+    SDL_keysym k;
+    int id = form_event(&k, e && (measure(file->name, 16, BOLD) > 238 ||
+                                  (saved && measure(saved->note, 14, MONO) > 236)));
+    if (!id && k.sym == SDLK_UNKNOWN) continue;
+    status = NULL;
+    int reload = 0, filter = 0;
+    if (id == GO_BACK) {
+      if (k.sym != SDLK_ESCAPE || !*query) break;
+      query[0] = 0;
+      cursor = 0;
+      filter = 1;
+    } else if (id == CHANGE || k.sym == SDLK_F6) {
+      strcpy(folder, c->folder);
+      reload = scene_change_folder(folder);
+      if (reload) {
+        query[0] = 0;
+        cursor = selected = first = 0;
+      }
+    } else if (k.sym == SDLK_F5 || id == RELOAD)
+      reload = 1;
+    else if (k.sym == SDLK_TAB || (id >= GROUP && id < GROUP + SCENE_KINDS)) {
+      group = id >= GROUP ? id - GROUP
+                          : (group + ((k.mod & KMOD_SHIFT) ? SCENE_KINDS - 1 : 1)) % SCENE_KINDS;
+      filter = 1;
+    } else if (id >= FIRST && id < FIRST + VISIBLE)
+      selected = first + id - FIRST;
+    else if (k.sym == SDLK_UP)
+      --selected;
+    else if (k.sym == SDLK_DOWN)
+      ++selected;
+    else if (k.sym == SDLK_PAGEUP)
+      selected -= VISIBLE;
+    else if (k.sym == SDLK_PAGEDOWN)
+      selected += VISIBLE;
+    else if (e && (id == STAR || k.sym == SDLK_F2 || id == NOTE || k.sym == SDLK_F3)) {
+      int ok = (id == STAR || k.sym == SDLK_F2)
+                   ? scene_annotate(c, e, !star, saved ? saved->note : "")
+                   : scene_note_form(c, e);
+      if (!ok)
+        status =
+            T("Could not save library details.", "Kunde inte spara.", "Speichern fehlgeschlagen.");
+      scene_filter(c, group, query);
+    } else if (e && (id == VICE_OPEN || k.sym == SDLK_F8) && vice_format(file->name))
+      confirm_vice(c->folder, file, 0);
+    else if (e && (id == SEND || k.sym == SDLK_F9) && ultimate_media(file->name))
+      signal_ultimate(c->folder, file->name);
+    else if (e && id == SAVE) {
+      switch (e->kind) {
+      case SCENE_RUN:
+        confirm_vice(c->folder, file, 0);
+        break;
+      case SCENE_DISK:
+        catalog_disk(c, e);
+        reload = 1;
+        break;
+      case SCENE_TEXT:
+        scene_text(c, file);
+        break;
+      case SCENE_SOUND:
+        status = play_tune(c->folder, file->name)
+                     ? T("Playback started", "Uppspelning startad", "Wiedergabe gestartet")
+                     : T("Cannot play this file", "Kan inte spela filen", "Datei nicht abspielbar");
+        break;
+      default:
+        break;
+      }
+    } else if (k.sym != SDLK_UNKNOWN) {
+      char old[80];
+      strcpy(old, query);
+      type_text(k, query, sizeof query, &cursor);
+      filter = strcmp(query, old);
+    }
+    if (reload || filter) last = -1;
+    if (reload) {
+      SceneCatalog *next = scene_load(folder);
+      if (next) {
+        scene_free(c);
+        c = next;
+      } else {
+        strcpy(folder, c->folder);
+        status = T("Cannot read folder", "Kan inte läsa mapp", "Ordner nicht lesbar");
+      }
+      scene_filter(c, group, query);
+    }
+    if (filter) {
+      scene_filter(c, group, query);
+      selected = first = 0;
+    }
+  }
+  scene_free(c);
 }
 
 /* The map is a snapshot from the same directory read as the file list.
@@ -2456,7 +3084,9 @@ static void file_inspector(FileSelector *fs) {
   if (tune_type(fs))
     menu_button(640, 366, 266,
                 tune_type(fs) == SID_TUNE
-                    ? "F5    VSID"
+                    ? (music_native_sid()
+                           ? T("F5    Play SID", "F5    Spela SID", "F5    SID abspielen")
+                           : "F5    VSID")
                     : T("F5    Play module", "F5    Spela modul", "F5    Modul abspielen"),
                 0);
   else if (vice_media(fs))
@@ -2776,7 +3406,7 @@ int signal_menu_event(SDL_Event *event) {
   if (event->type == SDL_KEYDOWN) {
     last = -1;
     if (kbd_focus == FOCUS_SELECTDIR && studio_available(fsel) && event->key.keysym.sym == SDLK_F6) {
-      disk_studio();
+      disk_studio(fsel);
       return 1;
     }
     if (kbd_focus == FOCUS_SELECTDIR && fsel && event->key.keysym.sym == SDLK_F5 && tune_type(fsel)) {
@@ -2808,7 +3438,7 @@ int signal_menu_event(SDL_Event *event) {
       return 0;
     else if (inside(x, y, 195, 610, 314, 42) && studio_available(fsel)) {
       last = -1;
-      disk_studio();
+      disk_studio(fsel);
       return 1;
     } else if (inside(x, y, 30, 69, 900, 40))
       sym.sym = SDLK_BACKSPACE;
@@ -2993,7 +3623,8 @@ void signal_help(void) {
       T("Tools and settings", "Verktyg och inställningar", "Tools und Einstellungen"),
       T("Radio and hardware", "Radio och hårdvara", "Radio und Hardware"),
       T("C64 keyboard", "C64-tangentbord", "C64-Tastatur"),
-      T("Signal shortcuts", "Genvägar i Signal", "Signal-Kurzbefehle")};
+      T("Signal shortcuts", "Genvägar i Signal", "Signal-Kurzbefehle"),
+      T("Library and search", "Bibliotek och sökning", "Bibliothek und Suche")};
   enum { PAGES = sizeof titles / sizeof *titles, ITEMS = 9 };
   HelpRow pages[PAGES][ITEMS] = {
       {{"[+]   Ctrl+N", T("Add a board and choose its platform", "Lägg till BBS och välj plattform",
@@ -3022,7 +3653,8 @@ void signal_help(void) {
        {"Esc  F", T("Toggle fullscreen", "Växla helskärm", "Vollbild umschalten")},
        {"Esc  /", T("Search the directory", "Sök i katalogen", "Verzeichnis durchsuchen")},
        {"Esc  D", T("Confirm disconnect", "Bekräfta frånkoppling", "Trennen bestätigen")},
-       {"Ctrl+Shift+T", T("Preview a board thumbnail", "Förhandsvisa miniatyr", "Vorschaubild prüfen")},
+       {"Ctrl+Shift+T",
+        T("Preview a board thumbnail", "Förhandsvisa miniatyr", "Vorschaubild prüfen")},
        {"Alt+Esc", T("Send Esc to the BBS", "Skicka Esc till BBS", "Esc an das Board senden")}},
       {{"Ctrl+Tab", T("Next call. Add Shift for previous", "Nästa samtal. Skift går bakåt",
                       "Nächster Tab. Mit Umschalt zurück")},
@@ -3043,14 +3675,15 @@ void signal_help(void) {
       {{"F7", T("Open Files from the desktop", "Öppna Filer från menyn", "Dateien im Menü öffnen")},
        {"1  2  3", "D64   /   D71   /   D81"},
        {"N", T("Choose a disk format", "Välj diskformat", "Diskettenformat wählen")},
-       {"B", T("Browse or mount a disk", "Bläddra eller montera disk", "Disk öffnen oder einbinden")},
+       {"B",
+        T("Browse or mount a disk", "Bläddra eller montera disk", "Disk öffnen oder einbinden")},
        {"U", T("Unmount the download disk", "Mata ut disken", "Disk auswerfen")},
        {"L", T("View a SEQ locally", "Visa en SEQ lokalt", "SEQ lokal anzeigen")},
        {"P", T("Post SEQ after choosing a speed", "Skicka SEQ efter val av hastighet",
                "SEQ mit gewähltem Tempo senden")},
        {"S", T("Save the screen as SEQ", "Spara skärmen som SEQ", "Bildschirm als SEQ speichern")},
-       {"C",
-        T("Test the Ultimate connection", "Testa Ultimate-anslutning", "Ultimate-Verbindung prüfen")}},
+       {"C", T("Test the Ultimate connection", "Testa Ultimate-anslutning",
+               "Ultimate-Verbindung prüfen")}},
       {{"Backspace", T("Parent folder", "Överordnad mapp", "Übergeordneter Ordner")},
        {"Space", T("Tag files for a batch upload", "Markera flera filer för sändning",
                    "Dateien für Stapelversand wählen")},
@@ -3067,8 +3700,9 @@ void signal_help(void) {
        {"F9", T("Send a file or disk entry to C64", "Skicka fil från mapp eller disk till C64",
                 "Datei aus Ordner oder Image an C64 senden")}},
       {{"Tab", T("Switch desktop pages", "Växla vy", "Ansicht wechseln")},
-       {"PgUp  /  PgDn", T("Switch tool or settings categories", "Byt verktyg eller inställningsgrupp",
-                           "Werkzeug- oder Einstellungsgruppe wählen")},
+       {"PgUp  /  PgDn",
+        T("Switch tool or settings categories", "Byt verktyg eller inställningsgrupp",
+          "Werkzeug- oder Einstellungsgruppe wählen")},
        {"F2", T("Quick dial offline or disconnect", "Direktanslut eller koppla från",
                 "Direktwahl oder trennen")},
        {"F4", T("File transfers", "Filöverföring", "Dateitransfer")},
@@ -3080,9 +3714,11 @@ void signal_help(void) {
        {"K  /  M", T("Keyboard test / send macro in Tools", "Tangenttest / skicka makro i Verktyg",
                      "Tastaturtest / Makro in Tools")},
        {"Esc  ?", T("Show this guide", "Visa den här guiden", "Diese Hilfe anzeigen")}},
-      {{"B", T("In Tools, open BBS Radio", "Öppna BBS Radio i Verktyg", "BBS Radio in Tools öffnen")},
-       {"1-4  /  Enter", T("Choose a station, then play or stop", "Välj station, spela eller stoppa",
-                           "Sender wählen, starten oder stoppen")},
+      {{"B",
+        T("In Tools, open BBS Radio", "Öppna BBS Radio i Verktyg", "BBS Radio in Tools öffnen")},
+       {"1-4  /  Enter",
+        T("Choose a station, then play or stop", "Välj station, spela eller stoppa",
+          "Sender wählen, starten oder stoppen")},
        {"5  /  O", T("Local music / Open module or SID", "Lokal musik / Öppna modul eller SID",
                      "Lokale Musik / Modul oder SID öffnen")},
        {"Left  /  Right", T("Adjust the radio volume", "Ändra radiovolymen", "Lautstärke regeln")},
@@ -3092,8 +3728,9 @@ void signal_help(void) {
                 "Geräte für VICE und C64-Adresse")},
        {"F9", T("C64 link. F5 finds local Ultimates", "C64-länk. F5 hittar enheter på nätverket",
                 "C64-Link. F5 sucht Geräte im LAN")},
-       {"Left  /  Right", T("Drive A or B, load or run PRG", "Enhet A eller B, läs in eller kör PRG",
-                            "Laufwerk A oder B, PRG laden oder starten")},
+       {"Left  /  Right",
+        T("Drive A or B, load or run PRG", "Enhet A eller B, läs in eller kör PRG",
+          "Laufwerk A oder B, PRG laden oder starten")},
        {"F9", T("Confirm sending on a trusted LAN", "Bekräfta på ett säkert lokalt nätverk",
                 "Im vertrauten LAN bestätigen")}},
       {{"Left Alt", T("Commodore key", "Commodore-tangent", "Commodore-Taste")},
@@ -3108,8 +3745,8 @@ void signal_help(void) {
        {"Ctrl+V", T("Paste from the clipboard", "Klistra in", "Aus Zwischenablage einfügen")}},
       {{"Ctrl+K", T("Find a command or setting", "Sök kommando eller inställning",
                     "Befehl oder Einstellung suchen")},
-       {"Ctrl+G",
-        T("Switch directory layout", "Växla mellan lista och galleri", "Liste oder Galerie wählen")},
+       {"Ctrl+G", T("Switch directory layout", "Växla mellan lista och galleri",
+                    "Liste oder Galerie wählen")},
        {"F5", T("Files: play a module or open a SID", "Filer: spela en modul eller öppna SID",
                 "Dateien: Modul spielen oder SID öffnen")},
        {"F6", T("Split view in the disk browser", "Delad vy i diskhanteringen",
@@ -3127,7 +3764,22 @@ void signal_help(void) {
           "Tabs fortsetzen und Transfers ansehen")},
        {T("Devices", "Enheter", "Geräte"),
         T("Back up or restore the directory", "Kopiera eller återställ katalogen",
-          "Verzeichnis sichern oder laden")}}};
+          "Verzeichnis sichern oder laden")}},
+      {{"Ctrl+F",
+        T("Search the current terminal tab", "Sök i terminalfliken", "Aktiven Tab durchsuchen")},
+       {"F7  G", T("Open Scene Library", "Öppna scenbibliotek", "Scene-Bibliothek öffnen")},
+       {"F2 / F3",
+        T("Library favorite / file note", "Favorit / filanteckning", "Favorit / Dateinotiz")},
+       {"Tab / F6",
+        T("Filter library / choose folder", "Filtrera / välj mapp", "Filter / Ordner wählen")},
+       {"M / Ctrl+A", T("Mark one / all in Disk Studio", "Markera en / alla i Disk Studio",
+                        "Eine / alle markieren")},
+       {"Space", T("Copy marked files as one edit", "Kopiera alla valda i ett steg",
+                   "Markierte Dateien kopieren")},
+       {"F2", T("Name the new disk copy", "Namnge diskkopian", "Disk-Kopie benennen")},
+       {"PgUp / PgDn",
+        T("Local radio track selection", "Låtval i lokal radio", "Lokalen Titel wechseln")},
+       {"P / R", T("Pause / random local track", "Paus / slumpad låt", "Pause / Zufallstitel")}}};
   int page = 0;
   while (start(T("Signal help", "Signal-hjälp", "Signal-Hilfe"))) {
     char num[12];

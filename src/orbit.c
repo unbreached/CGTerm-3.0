@@ -116,8 +116,19 @@ static int tool_group(int item) {
     n++;
   return n;
 }
-enum { NEW_IMAGE, BROWSE_DISKS, UNMOUNT, LOAD_SEQ, POST_SEQ, SAVE_SEQ, CHECK_LINK, FILECOUNT };
-static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_u, SDLK_l, SDLK_p, SDLK_s, SDLK_c};
+enum {
+  NEW_IMAGE,
+  BROWSE_DISKS,
+  SCENE_LIBRARY,
+  UNMOUNT,
+  LOAD_SEQ,
+  POST_SEQ,
+  SAVE_SEQ,
+  CHECK_LINK,
+  FILECOUNT
+};
+static const SDLKey file_keys[FILECOUNT] = {SDLK_n, SDLK_b, SDLK_g, SDLK_u,
+                                            SDLK_l, SDLK_p, SDLK_s, SDLK_c};
 static const SDLKey tool_keys[TOOLCOUNT] = {
     SDLK_d, SDLK_t, SDLK_r,       SDLK_UNKNOWN,  SDLK_x,       SDLK_i,       SDLK_k,
     SDLK_m, SDLK_c, SDLK_v,       SDLK_a,        SDLK_UNKNOWN, SDLK_UNKNOWN, SDLK_UNKNOWN,
@@ -303,8 +314,9 @@ static void select_row(int i) {
     return;
   }
   if (first > selected) first = selected;
-  if (first + ROWS <= selected) first = selected - ROWS + 1;
-  if (first + ROWS > n) first = n > ROWS ? n - ROWS : 0;
+  int rows = tab == FILES ? FILECOUNT : ROWS;
+  if (first + rows <= selected) first = selected - rows + 1;
+  if (first + rows > n) first = n > rows ? n - rows : 0;
 }
 static void filter(void) {
   int i;
@@ -1169,10 +1181,10 @@ static void toggle_favorite(int row) {
   hovering = -1;
 }
 static int row_y(int row) {
-  return tab < SESSION ? 237 + (row - first) * 54 : TOP + (row - first) * ROW;
+  return tab < SESSION ? 237 + (row - first) * 54 : TOP + (row - first) * (tab == FILES ? 51 : ROW);
 }
 static void row_bg(int row, int y) {
-  int h = tab < SESSION ? 54 : ROW;
+  int h = tab < SESSION ? 54 : tab == FILES ? 51 : ROW;
   int width = tab < SESSION ? LIST_END - 30 : 544;
   int hot = target(30, y, width, h - 2, ROW_ID + row - first);
   if (row == selected) {
@@ -1545,6 +1557,8 @@ static const char *file_name(int item) {
   switch (item) {
   case NEW_IMAGE:
     return T("New disk image", "Ny diskavbild", "Neues Diskettenimage");
+  case SCENE_LIBRARY:
+    return T("Scene Library", "Scenbibliotek", "Scene-Bibliothek");
   case BROWSE_DISKS:
     return T("Browse or mount disk", "Bläddra eller montera disk", "Disk öffnen oder einbinden");
   case UNMOUNT:
@@ -1629,21 +1643,24 @@ static void more(void) {
     hint = T("Log timestamped terminal data to a .txt file.", "Logga terminalen med tid i en .txt-fil.",
              "Terminaldaten mit Zeitstempel in .txt speichern.");
   if (tab == FILES)
-    hint =
-        selected == CHECK_LINK
-            ? T("Ultimate hardware. Browse files and press F9 to send.",
-                "Ultimate. Öppna filvyn och skicka med F9.", "Ultimate. Im Dateibrowser mit F9 senden.")
-        : selected == LOAD_SEQ
-            ? T("Show PETSCII locally. No bytes sent.", "Visa PETSCII lokalt. Inget skickas.",
-                "PETSCII lokal anzeigen. Kein Versand.")
-        : selected == POST_SEQ
-            ? T("Choose a file and speed to send. Esc cancels.",
-                "Välj fil och hastighet. Esc avbryter.", "Datei und Tempo wählen. Esc bricht ab.")
-        : selected == BROWSE_DISKS ? T("V validates, L locks, X extracts, I shows disk info",
-                                       "V validerar, L låser, X extraherar, I visar info",
-                                       "V prüfen, L sperren, X entpacken, I Disk-Info")
-                                   : T("Disk images and sequential files", "Diskavbilder och SEQ-filer",
-                                       "Diskettenimages und SEQ-Dateien");
+    hint = selected == CHECK_LINK ? T("Ultimate hardware. Browse files and press F9 to send.",
+                                      "Ultimate. Öppna filvyn och skicka med F9.",
+                                      "Ultimate. Im Dateibrowser mit F9 senden.")
+           : selected == LOAD_SEQ
+               ? T("Show PETSCII locally. No bytes sent.", "Visa PETSCII lokalt. Inget skickas.",
+                   "PETSCII lokal anzeigen. Kein Versand.")
+           : selected == POST_SEQ      ? T("Choose a file and speed to send. Esc cancels.",
+                                           "Välj fil och hastighet. Esc avbryter.",
+                                           "Datei und Tempo wählen. Esc bricht ab.")
+           : selected == SCENE_LIBRARY ? T("Search local disks, demos, music and text.",
+                                           "Sök lokala diskar, demon, musik och text.",
+                                           "Lokale Disks, Demos, Musik und Texte suchen.")
+           : selected == BROWSE_DISKS
+               ? T("V validates, L locks, X extracts, I shows disk info",
+                   "V validerar, L låser, X extraherar, I visar info",
+                   "V prüfen, L sperren, X entpacken, I Disk-Info")
+               : T("Disk images and sequential files", "Diskavbilder och SEQ-filer",
+                   "Diskettenimages und SEQ-Dateien");
   scene_title(30, 110, tab_name(tab), 308, tab == SETTINGS ? 0xff92bd : tab == FILES ? PEACH : VIOLET);
   label(30, 158, hint, 15, UI, DIM, 544);
   if (tab == SETTINGS || (tab == SESSION && !testing)) {
@@ -1705,7 +1722,7 @@ static void more(void) {
   int end = tab == SETTINGS  ? group_start[group_for(selected) + 1]
             : tab == SESSION ? tool_start[tool_group(selected) + 1]
                              : total();
-  for (i = first; i < end && i < first + ROWS; i++) {
+  for (i = first; i < end && i < first + (tab == FILES ? FILECOUNT : ROWS); i++) {
     int y = row_y(i);
     const char *s = tab == SESSION ? tool_name(i) : tab == FILES ? file_name(i) : pref_name(i);
     row_bg(i, y);
@@ -1720,7 +1737,7 @@ static void more(void) {
       if (adjustable(i) && (selected == i || hovering == ROW_ID + i - first))
         icon(281, y + 18, BACK, DIM);
     } else if (tab == FILES) {
-      const char *tag[] = {"Esc N", "B", "U", "Esc L", "Esc P", "Esc S", "C"};
+      const char *tag[] = {"Esc N", "B", "G", "U", "Esc L", "Esc P", "Esc S", "C"};
       right(519, y + 28, tag[i], 14, MONO, i == POST_SEQ ? ACCENT : DIM);
     } else if (i == DIAL)
       right(519, y + 28, "F10", 14, CODE, MINT);
@@ -2576,6 +2593,12 @@ static int workspace_event(SDL_Event *event) {
       gfx_vbl();
       return 1;
     }
+    if (sym.sym == SDLK_f && !(sym.mod & (KMOD_ALT | KMOD_SHIFT)) &&
+        (!!(sym.mod & KMOD_CTRL) != !!(sym.mod & KMOD_META))) {
+      cancel_input();
+      signal_find_text();
+      return 1;
+    }
     if (palette_key(sym)) {
       palette_pending = 1;
       orbit_show();
@@ -3299,7 +3322,7 @@ void orbit_show(void) {
           signal_help();
         else
           sym.sym = SDLK_ESCAPE;
-      } else if (id >= ROW_ID && id < ROW_ID + ROWS) {
+      } else if (id >= ROW_ID && id < ROW_ID + (tab == FILES ? FILECOUNT : ROWS)) {
         int row = first + id - ROW_ID;
         Uint32 now = SDL_GetTicks();
         select_row(row);
@@ -3540,6 +3563,9 @@ void orbit_show(void) {
         } else
           notice = T("Check the host and port (1-65535).", "Kontrollera värd och port (1-65535).",
                      "Host und Port prüfen (1-65535).");
+      } else if (tab == FILES && selected == SCENE_LIBRARY) {
+        signal_catalog();
+        hovering = -1;
       } else if (tab == FILES && selected == CHECK_LINK) {
         signal_ultimate(NULL, NULL);
       } else if (tab == FILES) {

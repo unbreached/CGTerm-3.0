@@ -1,3 +1,4 @@
+.DEFAULT_GOAL := all
 PREFIX ?= /usr/local
 BINDIR ?= $(PREFIX)/bin
 DATADIR ?= $(PREFIX)/share/cgterm/assets
@@ -156,6 +157,7 @@ TERM_SRCS := \
 	thumbnail.c \
 	signal_forms.c \
 	disk_studio.c \
+	scene_catalog.c \
 	signal_scene.c \
 	signal_draw.c \
 	board_tabs.c \
@@ -186,6 +188,26 @@ EDIT_SRCS := \
 	diskimage.c
 
 COMMON_OBJS := $(addprefix $(OBJDIR)/,$(COMMON_SRCS:.c=.o))
+# Optional native SID for the raw SDL mixer. Build in a separate object tree
+# when switching the feature on or off. VSID stays available on other builds.
+ifeq ($(SID_ENABLED),1)
+  ifeq ($(WINDOWS_BUILD),1)
+    $(error Native SID currently requires the macOS or Linux audio backend)
+  endif
+  SID_CFLAGS ?= $(shell pkg-config --cflags libsidplayfp)
+  SID_LIBS ?= $(shell pkg-config --libs libsidplayfp) $(if $(filter Darwin,$(UNAME_S)),-lc++,-lstdc++)
+  ALL_CFLAGS += -DCGTERM_NATIVE_SID
+  ALL_LDFLAGS += $(SID_LIBS)
+  COMMON_OBJS += $(OBJDIR)/sid_player.o
+  $(OBJDIR)/sid_player.o: $(SRCDIR)/sid_player.cpp | $(OBJDIR)
+	$(CXX) $(ALL_CFLAGS) $(SID_CFLAGS) -std=c++17 -c $< -o $@
+  .PHONY: test-sid
+  test-sid: $(OBJDIR)/sid_player.o
+	$(CXX) -std=c++17 -Wall $(SAN) tests/test_sid.cpp $< $(filter-out -lc++ -lstdc++,$(SID_LIBS)) -o $(OBJDIR)/test_sid
+	$(OBJDIR)/test_sid $(OBJDIR)/test.sid
+  test-orbit: export CGTERM_TEST_SID := $(abspath $(OBJDIR)/test.sid)
+  test-orbit: | test-sid
+endif
 TERM_OBJS := $(addprefix $(OBJDIR)/,$(TERM_SRCS:.c=.o))
 ifeq ($(UNAME_S),Darwin)
   TERM_OBJS += $(OBJDIR)/thumbnail_mac.o

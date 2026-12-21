@@ -509,17 +509,25 @@ int main(int argc, char **argv) { (void)argc; (void)argv;
     cfg_homedir = home;
 
     snprintf(cfg_dldir, 256, "%s", base);
+    strcpy(cfg_connect_name, "First BBS");
     run_xmodem_recv("receive for a plain save", 1, 0, 0, 0, 0);
     snprintf(name, sizeof name, "GAME.PRG");
     rc = xfer_save_file(name);
     snprintf(path, sizeof path, "%s/GAME.PRG", base);
     CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299 && !(st.st_mode & 077), "saved privately under its name");
+    strcpy(cfg_connect_name, "Second BBS");
     run_xmodem_recv("receive the same name again", 1, 0, 0, 0, 0);
     snprintf(name, sizeof name, "GAME.PRG");
     rc = xfer_save_file(name);
     snprintf(path, sizeof path, "%s/GAME.1.PRG", base);
     CHECK(rc == 1 && stat(path, &st) == 0 && st.st_size == 299, "a second GAME.PRG becomes GAME.1.PRG, extension kept");
 
+    CHECK(xfer_origin(base, "GAME.PRG") && !strcmp(xfer_origin(base, "GAME.PRG"), "First BBS"),
+          "scene library keeps the first file source");
+    CHECK(xfer_origin(base, "GAME.1.PRG") && !strcmp(xfer_origin(base, "GAME.1.PRG"), "Second BBS"),
+          "scene library maps the renamed duplicate to its board");
+    CHECK(!xfer_origin(home, "GAME.PRG"), "unrelated folder has no board attribution");
+    cfg_connect_name[0] = 0;
     /* download folder that cannot exist: a path below a regular file */
     snprintf(cfg_dldir, 256, "%s/GAME.PRG/sub", base);
     run_xmodem_recv("receive with the download folder gone", 1, 0, 0, 0, 0);

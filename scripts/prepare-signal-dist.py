@@ -54,6 +54,7 @@ with TemporaryDirectory(dir=dist) as temp:
     for artifact, prefix, files in [
         (source, 'CGTerm-3.0/', []),
         (kit, 'CGTerm-Signal/', ['docs/SIGNAL.md', 'docs/WEBSITE-SIGNAL-BETA2.md',
+                                 'docs/BETA3.md', 'docs/WEBSITE-SIGNAL-BETA3.md',
                                  'docs/PARITY.md', 'docs/BETA-TESTING.md', 'docs/signal*.png',
                                  'assets/fonts/Board-fonts.txt', 'assets/KEYBOARD-PROFILES.md',
                                  'src/config.c']),
