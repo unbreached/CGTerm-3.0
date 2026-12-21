@@ -1,6 +1,6 @@
 # cgterm.se · Signal 3.1.0-beta.2
 
-Editorial handoff for a future pre-release. Keep beta.1 as the public beta download until a new GitHub pre-release has been verified. Keep the stable download separate. Replace the screenshots on the Signal page only after the new version is available.
+Link the beta download to [Signal Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) once its assets have been verified. Keep stable 3.0.9 separate. Use the screenshots below for the Signal page.
 
 ## News copy
 

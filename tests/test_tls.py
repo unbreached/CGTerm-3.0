@@ -40,7 +40,9 @@ def session(directory, identity, trusted, succeeds):
                             peer.sendall(b"Z")
                         else:
                             assert not peer.recv(1)
-                except (ssl.SSLError, ConnectionResetError):
+                # Rejection may close the socket while OpenSSL is still
+                # writing a TLS session ticket during the server's read.
+                except (ssl.SSLError, ConnectionResetError, BrokenPipeError):
                     if succeeds:
                         raise
             assert client.wait(timeout=10) == 0

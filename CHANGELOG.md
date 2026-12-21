@@ -3,7 +3,7 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
-─── SIGNAL 3.1.0-beta.2 · LOCAL PREVIEW ───
+─── SIGNAL 3.1.0-beta.2 · DECEMBER 2026 ───
 
 - Find commands and settings with Ctrl+K or Cmd+K. Switch directory layout with Ctrl+G or Cmd+G.
 - Browse six preview cards and choose from five desktop themes.

@@ -1,12 +1,12 @@
 # CGTerm Signal 3.1.0-beta.2
 
-This guide covers the local preview. The [public beta.1](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) predates the gallery, command search and Disk Studio. See the [package and verification notes](BETA-TESTING.md) for what has been tested.
+This guide covers [Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2), including the gallery, command search and Disk Studio. See the [package and verification notes](BETA-TESTING.md) for what has been tested.
 
 Signal is a desktop BBS client for Commodore, Amiga, Atari and PC boards. Search and setup happen in a separate desktop view with readable text, persistent keyboard hints, and a detail panel that shows exactly where you are about to connect. Until you save a thumbnail, the card shows a pixel-art desk with a CRT, modem and computer matched to the board’s platform. Signal never calls a board to fetch artwork. The board directory is a set of bookmarks, with no promise that a board is online.
 
 ![Signal on first launch](signal.png)
 
-## New in the local preview
+## New in Beta 2
 
 ![Board gallery with the offline sample directory](signal-gallery.png)
 
@@ -40,16 +40,16 @@ The check makes an HTTPS request to GitHub. GitHub sees the connection IP addres
 
 ## Try the beta
 
-For the public beta.1, download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a sample directory without dialing a board.
+Download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a sample directory without dialing a board.
 
 | Beta package | Installation and scope |
 | --- | --- |
 | `CGTerm-Signal.dmg` or `CGTerm-Signal-macos.zip` | Apple silicon, macOS 26.0 or later for this bundle. Ad hoc signature, no notarization. |
-| `CGTerm-Signal-Setup.exe` | Windows x86 beta. Choose English, Swedish or German. Installs for the current user with a Start menu entry and optional desktop shortcut. Unsigned, pending a native Windows test. |
+| `CGTerm-Signal-Setup.exe` | Windows x86 beta. Choose English, Swedish or German. Installs for the current user with a Start menu entry and optional desktop shortcut. Unsigned. The installer has been tested on a Windows runner. |
 | `CGTerm-3.0-win32.zip` | Extract the whole directory and start `win32/cgterm-signal.exe`. The archive also includes classic CGTerm. |
 | `CGTerm-Signal-amd64.deb` or `CGTerm-Signal-arm64.deb` | Debian 12 builds for x86-64 or ARM64. Open with a package manager, or run `sudo apt install ./CGTerm-Signal-amd64.deb` from your download folder, choosing the matching file. Launch **CGTerm Signal** or run `cgterm-signal`. |
 
-Signal keeps settings, bookmarks, notes and history in `~/.cgterm-signal/` on macOS and Linux, or `%APPDATA%\CGTerm Signal\` on Windows with a user-profile fallback. It does not import classic login scripts or startup settings. The download folder can still be shared with other apps. Use **Settings → Transfers & folders** to check the destination for downloads and captures. Uninstalling the preview leaves your profile in place.
+Signal keeps settings, bookmarks, notes and history in `~/.cgterm-signal/` on macOS and Linux, or `%APPDATA%\CGTerm Signal\` on Windows with a user-profile fallback. It does not import classic login scripts or startup settings. The download folder can still be shared with other apps. Use **Settings → Transfers & folders** to check the destination for downloads and captures. Uninstalling Signal leaves your profile in place.
 
 ## Desktop menu
 
@@ -219,7 +219,7 @@ The logo and platform icons use pixel art. Lists have a plain dark background, w
 | Ctrl+I or Cmd+I | Expand or collapse the selected board’s details. |
 | Ctrl+N, Ctrl+D, Ctrl+E | Add a board, toggle its favorite or edit its notes. Cmd also works on Mac. |
 
-The desktop is modal. Opening it cancels pending automatic input and pauses the terminal receive loop. While the terminal runs, inactive tabs buffer up to 64 KiB each and then rely on TCP flow control. Rendering, protocol replies, transfers and redial wait until you return to the tab. Stay on the active tab during transfers and time-sensitive prompts. An idle board may time out.
+The desktop is modal. Opening it cancels pending automatic input and pauses the terminal receive loop. While the terminal runs, inactive tabs buffer up to 64 KiB each and then rely on TCP flow control. Telnet negotiation continues in the background. Rendering, transfers and redial wait until you return to the tab. Stay on the active tab during transfers and time-sensitive prompts. An idle board may time out.
 
 ## Saved logins and TLS
 
@@ -236,7 +236,7 @@ The entire login script is held by [macOS Keychain](https://developer.apple.com/
 
 Signal tries to migrate recognized legacy login lines in its own notes at launch. It verifies the new vault entry before rewriting the notes. When migration fails, the old text may remain on disk and that login stays disabled. Unlock the keyring and restart or use **F9 → Restore**. Older entries without bookmarks are protected and held for explicit reactivation. Re-adding a bookmark alone does not enable them. The original CGTerm profile and old backups are untouched. For a failed migration, inspect the affected file locally and avoid sharing it. New logins cannot be saved without a working keyring.
 
-Choose a protected OS account and a locked keyring. The OS or provider determines at-rest protection. Uninstalling the preview retains both the profile and vault entries. Ordinary notes, text macros, captures, thumbnails, screenshots, clipboard history and backups can contain readable text. Never store a password in a macro. Use a different password for each board.
+Choose a protected OS account and a locked keyring. The OS or provider determines at-rest protection. Uninstalling Signal retains both the profile and vault entries. Ordinary notes, text macros, captures, thumbnails, screenshots, clipboard history and backups can contain readable text. Never store a password in a macro. Use a different password for each board.
 
 ## Board thumbnails
 
@@ -374,4 +374,4 @@ CGTERM_STRESS=1 make test-signal OBJDIR=build/sansignal \
 | Windows from a Unix build host with i686 MinGW-w64, CMake, NSIS, Python 3 and 7-Zip | `bash scripts/cross-compile-win.sh && python3 scripts/package-signal-windows.py` |
 | Debian with dpkg-dev and desktop-file-utils | `bash scripts/package-signal-linux.sh` |
 
-See the [beta release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) for the tested platforms and known limitations.
+See the [beta release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) for the tested platforms and known limitations.

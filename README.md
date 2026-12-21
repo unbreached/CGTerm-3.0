@@ -1,16 +1,16 @@
-# CGTerm Signal 3.1.0-beta.2 · local preview
+# CGTerm Signal 3.1.0-beta.2
 
-This development branch adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. The release download below is beta.1. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-the-local-preview).
+Beta 2 adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-beta-2).
 
 ![CGTerm Signal board gallery](docs/signal-gallery.png)
 
-[Download beta.1](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
+[Download beta.2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
 
 Explore C64, Amiga, Atari and DOS bulletin boards in one desktop client. Save the welcome screen as a bookmark thumbnail, switch between four active sessions, browse disk images or listen to scene radio. Press **?** in Boards for shortcuts. Click the logo to read CGTERM.NFO.
 
 The beta uses a separate Signal profile. Start **CGTerm Signal** on macOS, **cgterm-signal.exe** on Windows or **cgterm-signal** on Linux. For a development build, install the [build dependencies](docs/SIGNAL.md), run `make`, then run `./bin/cgterm-signal`.
 
-Check the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.1) for system requirements and signing details. The public Atari profiles use compatible glyphs. Plain TCP sends credentials in clear text. Use direct TLS where the board supports it. Review screenshots before saving or sharing.
+Check the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) for system requirements and signing details. The public Atari profiles use compatible glyphs. Plain TCP sends credentials in clear text. Use direct TLS where the board supports it. Review screenshots before saving or sharing.
 
 ![CGTerm Signal with pixel-art computer previews and interactive floppy favorites](docs/signal-floppies.png)
 

@@ -1,6 +1,6 @@
 # Signal 3.1.0-beta.2 test guide
 
-Local preview built 20 December 2026 on the `develop/signal-next` branch. The public beta.1 release and the stable 3.0.9 packages are separate.
+[Download Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) or keep [stable 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9). Beta 1 and Beta 2 share the Signal profile.
 
 ## A ten-minute tour
 
@@ -16,25 +16,23 @@ Local preview built 20 December 2026 on the `develop/signal-next` branch. The pu
 
 The normal macOS and Linux app uses the current Signal profile at `~/.cgterm-signal`. Windows uses `%APPDATA%\CGTerm Signal`. A separate source checkout does not isolate a profile. Avoid running two versions against the same profile at once. The Flatpak profile is separate. A library backup is unencrypted and deliberately excludes notes, credentials and macros. Preserve the profile separately before a migration.
 
-## Split view build
+## What the tests cover
 
-The `beta2-split` build adds independent disk browsing to the previous fixes. The automated test selects a D64 in the folder view, opens a D71 in a subfolder, scrolls the right pane, swaps sides and copies a USR file into a new D64. It reopens the copy and the original to verify that the change appears only in the copy. A second test covers D64 to D81 drag and drop. A pending edit blocks swapping, and the discard dialog lets you return to editing. The macOS regression, stress and sanitizer runs passed. The Mac app launched with a fresh test profile and the Windows installer passed the 69-file extraction check. A native Windows test and a new Linux build remain pending for this revision.
+The automated Disk Studio tests open a D64 and a D71 in different folders, scroll the right pane, swap sides and copy a USR file. They reopen the saved copy and the original to verify that only the copy changed. Simulated mouse and keyboard events cover D64 to D81 drag and drop, cancellation, focus loss, undo and duplicates. Try these with a physical mouse too.
 
-## Follow-up build
+The music test decodes a bundled XM on a dummy device and checks the path passed to a stand-in VSID executable. Real SID playback needs testing with VSID installed.
 
-The `beta2-fix` build adds the Updates shortcut, launch check, music picker and extended Disk Studio drop target. The Mac app and Windows installer were rebuilt separately. The Linux package checks below refer to the earlier beta.2 build.
+The [build workflow](https://github.com/unbreached/CGTerm-3.0/actions/workflows/build.yml) also checks the Windows installer and builds Debian 12 packages on x86-64 and ARM64. Each Debian job installs its package, renders a preview, removes the package and checks that the profile remains.
 
-The SDL tests replayed pointer and keyboard events on temporary D64 and D81 images. They checked drops on the header and body, cancellation, focus loss, undo, duplicates and the saved image. The music test decoded a bundled XM on a dummy device and verified the path handed to a stand-in VSID executable. Test with a physical mouse and real SID audio on the target machine. The macOS Signal suite passed with AddressSanitizer and UndefinedBehaviorSanitizer, including 100 view cycles. The Windows build was cross-compiled and its installer contents verified. A Windows desktop run is pending.
-
-## Checks performed locally
+## Local and CI checks
 
 | Area | Evidence and limits |
 | --- | --- |
 | macOS | Apple silicon. Classic, Signal, TLS and stress tests passed. The ZIP was extracted outside the source tree. App signature and original icon checked. It rendered a 960 × 672 preview with a fresh profile. DMG passed image verification. This local build requires macOS 26.0 or newer because of its bundled libraries. Ad hoc signature only. |
-| Windows | Cross-compiled 32-bit portable ZIP and per-user NSIS installer. Verified all 69 packaged files after extraction. Unsigned. A new Windows-hosted CI test covers silent setup, launching, reinstalling and uninstalling. A native run is pending. |
-| Debian 12 | ARM64 installation, launch and uninstall passed. The profile remained. ASan and UBSan suites ran on ARM64. The x86-64 package was extracted and its binary launched with QEMU. The rendered previews matched. |
-| AppImage | Experimental. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
-| Flatpak | Experimental beta branch using Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
+| Windows | Cross-compiled 32-bit portable ZIP and per-user NSIS installer. Verified all 69 packaged files after extraction. Unsigned. Silent setup, launch, reinstall, uninstall and profile preservation passed on a GitHub-hosted Windows runner. Interactive testing is still welcome. |
+| Debian 12 | ARM64 installation, launch and uninstall passed. The profile remained. ASan and UBSan suites ran on ARM64. The earlier x86-64 preview was extracted and launched with QEMU. The rendered previews matched. |
+| AppImage | Experimental, separate from the Beta 2 downloads. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
+| Flatpak | Experimental, separate from the Beta 2 downloads. Uses Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
 | Radio and updates | Four streams decoded. Starting radio with two loopback connections and startup sound disabled produced audio samples on a dummy device. A background GitHub check recognized beta and stable tags. A fresh launch with the preference disabled stayed idle. No speaker or headphone listening test. |
 | Terminal and files | Tests include 15 profiles, 20,000 scrollback rows, 100 desktop view cycles, background Telnet, thumbnails, disk copy and undo, damaged backups, session replay and transfer history. Hardware checks use fixtures. Real C64 Ultimate, physical keyboards and a full human BBS session still need testing. |
 
@@ -60,4 +58,4 @@ The two soak commands run the same check for two minutes and one day respectivel
 
 After packaging, run `make signal-dist` in the Git checkout to prepare the source archive, website kit and SHA-256 manifest. The command packages committed sources and hashes the desktop files in dist. Use a fresh build directory for each candidate.
 
-Use the [Signal issue form](https://github.com/unbreached/CGTerm-3.0/issues/new?template=signal-beta.yml) for public feedback once this branch is published. Remove account data from screenshots. Keep session logs, screen recordings and backup files private.
+Use [GitHub Issues](https://github.com/unbreached/CGTerm-3.0/issues) for public feedback. Remove account data from screenshots. Keep session logs, screen recordings and backup files private.
