@@ -25,6 +25,19 @@ static void key(SDLKey code, int unicode) {
   ev.key.keysym.unicode = unicode;
   assert(SDL_PushEvent(&ev) == 0);
 }
+/* Documentation pictures. CGTERM_SHOT_DIR names an existing folder and gets
+ * one PNG per docs/signal-*.png. A positional path still saves its own view. */
+static const char *shot_dir;
+static void shot(const char *name) {
+  char path[640];
+  if (!shot_dir) return;
+  assert(snprintf(path, sizeof path, "%s/%s.png", shot_dir, name) < (int)sizeof path);
+  assert(!gfx_save_screenshot(path));
+}
+static void picture(int argc, char **argv, int n, const char *name) {
+  if (argc > n) assert(!gfx_save_screenshot(argv[n]));
+  shot(name);
+}
 static void click_at(int x, int y) {
   SDL_Event ev;
   SDL_Surface *screen = SDL_GetVideoSurface();
@@ -182,17 +195,18 @@ static void member_checks(int argc, char **argv) {
     assert(e && !strcmp(e->name, sorted[i]) && e->next && e->next->prev == e);
   }
   assert(e && e->pseudo);
-  if (argc > 11) {
+  if (argc > 11 || shot_dir) {
     gfx_vbl();
-    assert(!gfx_save_screenshot(argv[11]));
+    picture(argc, argv, 11, "signal-split-browser");
+    shot("signal-images");
   }
   ui_selectdirkey(&enter);
   assert(fsel && fsel->dir->blocksfree >= 0);
   form_click(190, 265);
   assert(fsel->current == 3);
-  if (argc > 12) {
+  if (argc > 12 || shot_dir) {
     gfx_vbl();
-    assert(!gfx_save_screenshot(argv[12]));
+    picture(argc, argv, 12, "signal-member");
   }
   key(SDLK_ESCAPE, 0);
   form_click(714, 488);
@@ -400,9 +414,9 @@ static void files_check(int argc, char **argv) {
   assert(kbd_focus == FOCUS_SELECTDIR && fsel->numentries == 3);
   form_click(200, 141);
   assert(fsel->current == 0);
-  if (argc > 9) {
+  if (argc > 9 || shot_dir) {
     gfx_vbl();
-    assert(!gfx_save_screenshot(argv[9]));
+    picture(argc, argv, 9, "signal-browser");
   }
   ui_selectdirkey(&enter);
   assert(!fsel && path_is_disk_image(cfg_dldir));
@@ -528,14 +542,14 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   key(SDLK_F12, 0);
   orbit_show();
   assert(tabs_count() == 1 && cfg_port == first_port);
-  if (argc > 5) {
+  if (argc > 5 || shot_dir) {
     SDL_Surface *surface = SDL_GetVideoSurface();
     assert(draw());
-    if (argc > 13) assert(!gfx_save_screenshot(argv[13]));
+    picture(argc, argv, 13, "signal-connected");
     SDL_Surface *back = SDL_DisplayFormat(surface);
     assert(back && !SDL_SetAlpha(back, SDL_SRCALPHA, 72));
     assert(draw_call(back, &second, NEW_TAB));
-    assert(!gfx_save_screenshot(argv[5]));
+    picture(argc, argv, 5, "signal-choose");
     SDL_FreeSurface(back);
     gfx_set_offset(gfx_offset);
     gfx_status_refresh();
@@ -619,9 +633,9 @@ static void test_tabs(int first_peer, int argc, char **argv) {
   assert(cfg_termmode && cfg_columns == 80 && gfx_cursx == x && gfx_cursy == y);
   assert(!memcmp(sample, gfx_0400, sizeof sample));
   assert(net_receive() == 255 && net_receive() == 255 && net_receive() == 'X');
-  if (argc > 6) {
+  if (argc > 6 || shot_dir) {
     gfx_vbl();
-    assert(!gfx_save_screenshot(argv[6]));
+    picture(argc, argv, 6, "signal-tabs");
   }
   ansi_out('H');
   assert(!gfx_cursx && !gfx_cursy);
@@ -855,6 +869,205 @@ static void wait_for_art(void) {
   assert(offer_state == WAIT_ART);
   orbit_first_screen(-1, 850);
 }
+
+/* The rest of the documentation set: views the checks never stop on. Runs
+ * last and only with CGTERM_SHOT_DIR, so a normal run cannot reach it. */
+static Uint32 press_escape(Uint32 interval, void *unused) {
+  (void)interval;
+  (void)unused;
+  key(SDLK_ESCAPE, 0);
+  return 0;
+}
+/* Disk Studio repaints the browser when it closes. Take its picture from a
+ * timer once the dialog has drained its input and waits, then make it leave. */
+static Uint32 studio_shot(Uint32 interval, void *name) {
+  static int calm;
+  SDL_Event ev = {0};
+  if (SDL_PeepEvents(&ev, 1, SDL_PEEKEVENT, SDL_ALLEVENTS)) calm = 0;
+  if (++calm < 3) return interval;
+  calm = 0;
+  shot(name);
+  ev.type = SDL_QUIT;
+  assert(!SDL_PushEvent(&ev));
+  return 0;
+}
+static void studio_picture(const char *name) {
+  SDL_Event f6 = {0}, ev;
+  f6.type = SDL_KEYDOWN;
+  f6.key.keysym.sym = SDLK_F6;
+  assert(SDL_AddTimer(150, studio_shot, (void *)name));
+  assert(signal_menu_event(&f6));
+  while (SDL_PollEvent(&ev)) {
+  }
+}
+/* The dialogs share one hover state. Clear what earlier clicks left behind
+ * on a page that ignores the pointer. */
+static void park_pointer(void) {
+  studio_pointer(SDL_MOUSEMOTION, 0, 0);
+  key(SDLK_ESCAPE, 0);
+  signal_help();
+}
+static void board_shot(const char *name, int filter_id) {
+  choose_category(filter_id);
+  assert(count && draw());
+  shot(name);
+}
+static void about_shot(int page, const char *name) {
+  if (page) key(SDLK_1 + page, 0);
+  key(SDLK_ESCAPE, 0);
+  signal_about();
+  shot(name);
+}
+static void shots(void) {
+  /* The directory of a first launch, see default_bookmarks in cgterm.c. */
+  static const struct {
+    const char *name, *host;
+    int port, mode;
+  } boards[] = {{"FRoZEN FLoPPY BBS", "bbs.retrohack.se", 64128, C64_ROM},
+                {"OPTiCAL iLLUSiON", "oi.ath.cx", 64128, C64_ROM},
+                {"ANTiDOTE", "antidote.triad.se", 64128, C64_ROM},
+                {"Boar's Head Tavern", "byob.hopto.org", 64128, C64_ROM},
+                {"Dark Endless", "darkendlessbbs.hopto.org", 6510, C64_ROM},
+                {"Dead Zone", "dzbbs.hopto.org", 64128, C64_ROM},
+                {"Fria Bad BBS", "friabad.hopto.org", 64128, C64_ROM},
+                {"The Hidden", "the-hidden.hopto.org", 64128, C64_ROM},
+                {"Rapid Fire BBS", "rapidfire.hopto.org", 64128, C64_ROM},
+                {"Raveolution", "raveolution.hopto.org", 64128, C64_ROM},
+                {"The Valley", "valley64.com", 6400, C64_ROM},
+                {"Altar of Wares", "altarofwaresbbs.hopto.org", 6464, C64_ROM},
+                {"Cottonwood", "cottonwoodbbs.dyndns.org", 6502, C64_ROM},
+                {"13th Floor", "13th.hoyvision.com", 6400, C64_ROM},
+                {"DarkForce!", "darkforce-bbs.dyndns.org", 1040, ATARI_ST},
+                {"Star Fleet HQ", "bbs.sfhqbbs.org", 5983, ATARI_ST},
+                {"Sanctuary / Fairlight", "sanctuary.zapto.org", 1541, AMIGA_PLUS},
+                {"Fastline", "fastline.nu", 1541, AMIGA_PLUS},
+                {"Digital Highway", "digitalhighway.com.se", 1084, AMIGA_PLUS},
+                {"Northern Palace", "thenorthernpalace.com", 2020, AMIGA_PLUS},
+                {"Phantasm", "phantasm.bbs.io", 4489, AMIGA_PLUS}};
+  enum { FROZEN = 0, ANTIDOTE = 2, DEAD_ZONE = 5, DARKFORCE = 14, SANCTUARY = 16 };
+  char path[512];
+  SDL_keysym parent = {.sym = SDLK_BACKSPACE}, escape = {.sym = SDLK_ESCAPE};
+  assert(!SDL_InitSubSystem(SDL_INIT_TIMER));
+  cfg_language = cfg_theme = cfg_gallery = 0;
+
+  /* Split view and a drag in Disk Studio, on the disks member_checks made. */
+  snprintf(path, sizeof path, "%s/Media/ZZ-copy.d81", cfg_homedir);
+  unlink(path);
+  snprintf(path, sizeof path, "%s/Media/01 Night Shift-copy.d64", cfg_homedir);
+  unlink(path);
+  snprintf(cfg_dldir, 256, "%s/Media", cfg_homedir);
+  park_pointer();
+  key(SDLK_F7, 0);
+  key(SDLK_b, 'b');
+  orbit_show();
+  assert(kbd_focus == FOCUS_SELECTDIR && fsel && !fsel->current);
+  key(SDLK_a, 'a');
+  key(SDLK_a, 'a');
+  key(SDLK_RETURN, 13);
+  key(SDLK_RETURN, 13);
+  key(SDLK_TAB, 0);
+  key(SDLK_END, 0);
+  studio_picture("signal-split");
+  ui_selectdirkey(&enter);
+  assert(fsel && fsel->dir->blocksfree >= 0);
+  key(SDLK_RETURN, 13);
+  key(SDLK_SPACE, 32);
+  click_at(155, 311);
+  studio_pointer(SDL_MOUSEMOTION, 667, 318);
+  studio_picture("signal-studio");
+  ui_selectdirkey(&parent);
+  ui_selectdirkey(&escape);
+  snprintf(cfg_dldir, 256, "%s", cfg_homedir);
+  park_pointer();
+
+  while (cfg_numbookmarks)
+    assert(cfg_update_board(0, NULL, NULL, 0, 0, 1));
+  for (size_t i = 0; i < sizeof boards / sizeof *boards; ++i)
+    assert(cfg_update_board(-1, boards[i].name, boards[i].host, boards[i].port, boards[i].mode, 0));
+  memset(cfg_favorite, 0, sizeof cfg_favorite);
+  memset(login_badge, 0, sizeof login_badge);
+  thumbnail_forget_cache();
+  query[0] = 0;
+  notice = NULL;
+  hovering = -1;
+  commands = board_details = 0;
+  cfg_gallery = 1;
+  board_shot("signal-gallery", ALL_BOARDS);
+  cfg_gallery = 0;
+  switch_tab(SESSION);
+  select_row(DIAL);
+  assert(draw());
+  shot("signal-tools");
+  cfg_favorite[FROZEN] = cfg_favorite[ANTIDOTE] = cfg_favorite[DEAD_ZONE] = 1;
+  board_shot("signal-floppies", ALL_BOARDS);
+  commands = 1;
+  board_shot("signal-shortcuts", ALL_BOARDS);
+  commands = 0;
+  board_shot("signal-amiga", FIRST_PLATFORM + PLATFORM_AMIGA);
+  cfg_favorite[DARKFORCE] = cfg_favorite[SANCTUARY] = 1;
+  board_shot("signal-favorites", FAVORITES);
+  board_details = 1;
+  board_shot("signal-details", FAVORITES);
+  board_details = 0;
+
+  key(SDLK_ESCAPE, 0);
+  signal_releases();
+  shot("signal-updates");
+  about_shot(0, "signal-about");
+  about_shot(1, "signal-handshake");
+  about_shot(2, "signal-bbs");
+  about_shot(3, "signal-warez");
+  about_shot(4, "signal-demoscene");
+  key(SDLK_ESCAPE, 0);
+  signal_help();
+  shot("signal-help");
+  key(SDLK_END, 0);
+  key(SDLK_ESCAPE, 0);
+  signal_help();
+  shot("signal-shortcuts-beta2");
+  key(SDLK_ESCAPE, 0);
+  assert(signal_board_form(SANCTUARY, boards[SANCTUARY].name, boards[SANCTUARY].host,
+                           boards[SANCTUARY].port, boards[SANCTUARY].mode, 0) == -1);
+  shot("signal-profiles");
+  key(SDLK_ESCAPE, 0);
+  signal_ultimate(NULL, NULL);
+  shot("signal-ultimate");
+  /* Stop inside the fourth touch tone, while the scope has a signal. */
+  assert(SDL_AddTimer(1535, press_escape, NULL));
+  signal_dialer(1);
+  shot("signal-modem");
+  radio_volume(45);
+  key(SDLK_1, '1');
+  key(SDLK_ESCAPE, 0);
+  signal_radio();
+  shot("signal-radio");
+  radio_volume(50);
+  key(SDLK_5, '5');
+  key(SDLK_RETURN, 13);
+  for (const char *p = "example"; *p; ++p)
+    key((SDLKey)*p, *p);
+  key(SDLK_RETURN, 13);
+  assert(SDL_AddTimer(900, press_escape, NULL));
+  signal_radio();
+  assert(!strcmp(signal_track(), "Example.XM"));
+  shot("signal-local");
+  signal_track_stop();
+
+  /* These two are published at the 2x window size. */
+  gfx_set_zoom(2);
+  drain_window_events();
+  key(SDLK_ESCAPE, 0);
+  assert(choose_command() < 0);
+  shot("signal-commands");
+  cfg_language = 1;
+  cfg_theme = 3;
+  cfg_gallery = 1;
+  memset(cfg_favorite, 0, sizeof cfg_favorite);
+  board_shot("signal-amber", ALL_BOARDS);
+  cfg_language = cfg_theme = cfg_gallery = 0;
+  gfx_set_zoom(3);
+  drain_window_events();
+}
 #endif
 int main(int argc, char **argv) {
 #ifndef WINDOWS
@@ -885,7 +1098,9 @@ int main(int argc, char **argv) {
     puts("Signal: numeric stable and beta comparisons, malformed and truncated feeds passed");
   }
   assert(!cfg_init(argv[0]));
-  cfg_zoom = argc > 1 ? 3 : 2;
+  shot_dir = getenv("CGTERM_SHOT_DIR");
+  if (shot_dir && !*shot_dir) shot_dir = NULL;
+  cfg_zoom = argc > 1 || shot_dir ? 3 : 2;
   cfg_columns = 40;
   cfg_numbookmarks = 0;
   assert(addhost(0, "Frozen Floppy", "bbs.retrohack.se", 64128));
@@ -1105,7 +1320,7 @@ int main(int argc, char **argv) {
     char stored[LOGIN_SIZE];
     LoginForm example = {.text = {"Guest", "example", "Handle", "Password"}, .field = 1};
     assert(login_draw(d, &example));
-    if (argc > 4) assert(!gfx_save_screenshot(argv[4]));
+    picture(argc, argv, 4, "signal-login");
     key(SDLK_F9, 0);
     key(SDLK_g, 'g');
     key(SDLK_TAB, 0);
@@ -1213,9 +1428,9 @@ int main(int argc, char **argv) {
     orbit_show();
     assert(tab == SETTINGS && cfg_language == 1 && cfg_charset == 1 &&
            strstr(keyfile(), "-us-c64.kbd"));
-    if (argc > 1) {
+    if (argc > 1 || shot_dir) {
       assert(draw());
-      assert(!gfx_save_screenshot(argv[1]));
+      picture(argc, argv, 1, "signal-settings");
     }
     switch_tab(SESSION);
     click_at(120, TOP + TEST * ROW + 24);
@@ -1294,9 +1509,10 @@ int main(int argc, char **argv) {
   orbit_show();
   assert(count == 0 && !net_connected());
 #ifndef WINDOWS
-  if (argc > 8) {
+  if (argc > 8 || shot_dir) {
     switch_tab(FILES);
-    assert(draw() && !gfx_save_screenshot(argv[8]));
+    assert(draw());
+    picture(argc, argv, 8, "signal-files");
   }
   files_check(argc, argv);
   member_checks(argc, argv);
@@ -1330,9 +1546,9 @@ int main(int argc, char **argv) {
     orbit_show();
     assert(kbd_focus == FOCUS_XFER);
     SDL_keysym escape = {.sym = SDLK_ESCAPE};
-    if (argc > 10) {
+    if (argc > 10 || shot_dir) {
       gfx_vbl();
-      assert(!gfx_save_screenshot(argv[10]));
+      picture(argc, argv, 10, "signal-transfer");
     }
     form_click(170, 230);
     form_click(500, 515);
@@ -1402,7 +1618,7 @@ int main(int argc, char **argv) {
       assert(workspace_event(&click) == 1 && !session_capture_active());
       assert(net_connected() && kbd_focus == FOCUS_TERM);
       /* Show the real terminal plus its chrome in an optional visual artifact. */
-      if (argc > 2) {
+      if (argc > 2 || shot_dir) {
         const char *p =
             "\033[2J\033[H\033[5;13H\033[1;36m+----------------------------------------------------"
             "--+"
@@ -1415,7 +1631,7 @@ int main(int argc, char **argv) {
           ansi_out((unsigned char)*p);
         session_status_tick();
         gfx_vbl();
-        assert(gfx_save_screenshot(argv[2]) == 0);
+        picture(argc, argv, 2, "signal-terminal");
       }
     }
     int peer = accept(listener, NULL, NULL);
@@ -1440,9 +1656,9 @@ int main(int argc, char **argv) {
     test_tabs(peer, argc, argv);
     wait_for_art();
     assert(offer_state == OFFER_ART && !thumbnail_load(cfg_host, cfg_port));
-    if (argc > 3) {
+    if (argc > 3 || shot_dir) {
       gfx_vbl();
-      assert(!gfx_save_screenshot(argv[3]));
+      picture(argc, argv, 3, "signal-prompt");
     }
     key(SDLK_q, 'q');
     assert(kbd_getkey() == 'q' && offer_state == OFFER_ART);
@@ -1997,5 +2213,8 @@ int main(int argc, char **argv) {
   }
   puts("Signal: directory, quick dial, keyboard, languages, capture, classic menu and loopback "
        "passed");
+#ifndef WINDOWS
+  if (shot_dir) shots();
+#endif
   return 0;
 }

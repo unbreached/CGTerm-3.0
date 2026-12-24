@@ -13,7 +13,8 @@ source = 'CGTerm-3.0-source.tar.gz'
 kit = 'CGTerm-Signal-website-kit.zip'
 packages = [
     'CGTerm-Signal.dmg', 'CGTerm-Signal-macos.zip', 'CGTerm-Signal-Setup.exe',
-    'CGTerm-3.0-win32.zip', 'CGTerm-Signal-arm64.deb', 'CGTerm-Signal-amd64.deb',
+    'CGTerm-3.0-win32.zip', 'CGTerm-3.0-macos.zip', 'CGTerm-Signal-arm64.deb',
+    'CGTerm-Signal-amd64.deb',
 ]
 for arch in ('aarch64', 'x86_64'):
     for kind in ('AppImage', 'flatpak'):
