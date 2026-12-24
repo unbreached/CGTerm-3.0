@@ -1,6 +1,6 @@
-name: Signal beta feedback
-description: Report a problem with the CGTerm Signal desktop beta.
-title: "[Signal beta] "
+name: Signal feedback
+description: Report a problem with the CGTerm Signal desktop client.
+title: "[Signal] "
 body:
   - type: markdown
     attributes:
@@ -10,7 +10,7 @@ body:
     id: version
     attributes:
       label: Signal version
-      description: Include the beta number from About CGTerm.
+      description: The version shown in About CGTerm, for example 3.1.0.
     validations:
       required: true
   - type: input

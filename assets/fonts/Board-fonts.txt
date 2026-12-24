@@ -15,7 +15,7 @@ Amiga bitmap fonts by dMG, via https://github.com/ansilove/libansilove
 f50220ebb8bcfbe932dff0503a5134758a1864f0, src/fonts/font_amiga_*.h.
 Every other row of the 16-line versions is used. See AnsiLove-license.txt.
 
-The beta uses compatible Atari glyphs adapted from VileR's VGA 8x16 and
+The public packages use compatible Atari glyphs adapted from VileR's VGA 8x16 and
 EGA 8x8 strikes under CC BY-SA 4.0. The ATASCII page adds a graphics
 mapping and inverse video. Extended ST and graphics symbols can differ
 from original hardware. See PC-fonts-license.txt.

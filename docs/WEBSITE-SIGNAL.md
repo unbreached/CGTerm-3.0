@@ -1,6 +1,6 @@
-# cgterm.se · Signal 3.1.0-beta.2
+# cgterm.se · Signal 3.1.0
 
-Link the beta download to [Signal Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) once its assets have been verified. Keep stable 3.0.9 separate. Use the screenshots below for the Signal page.
+Link the Signal download to [the latest release](https://github.com/unbreached/CGTerm-3.0/releases/latest) once 3.1.0 is published and its assets have been verified. The copy below was written for Beta 2 and describes the same features. Use the screenshots below for the Signal page.
 
 ## News copy
 
@@ -35,14 +35,14 @@ Use the new library backup to take your bookmarks, favorites, thumbnails and dis
 | [Split view](signal-split.png) | Two independently scrollable disk directories with Copy from, Copy to and Swap sides. |
 | [Disk Studio](signal-studio.png) | Dragging READ ME from a D64 onto a highlighted D81 copy with INTRO already added. |
 | [Local music](signal-local.png) | The Radio panel playing an XM module with a live spectrum. |
-| [Updates](signal-updates.png) | The installed beta version, startup check preference and GitHub release link. |
+| [Updates](signal-updates.png) | The installed version, startup check preference and GitHub release link. |
 | [Amber theme](signal-amber.png) | Swedish directory in the Amber CRT desktop theme. |
 | [Shortcut help](signal-shortcuts-beta2.png) | Keyboard guide for search, local playback, disk copying and backups. |
 
 ## Publication checklist
 
-- Mark Signal as a **pre-release** and use the exact tag URL from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases). Keep stable CGTerm listed separately.
+- 3.1.0 is a full release and becomes "latest" on GitHub. The classic download buttons keep working because the release still carries `CGTerm-3.0-win32.zip`, `CGTerm-3.0-macos.zip` and `CGTerm-3.0-source.tar.gz`. The Mac ZIP with that name holds classic CGTerm; Signal for Mac is `CGTerm-Signal.dmg`.
 - Link the correct architecture and display the checksums, minimum OS and signing status of the files actually uploaded. Keep experimental Linux builds out of the main download button.
 - Mention that plain TCP exposes data in transit. Direct TLS needs a compatible board. Remind readers to redact screenshots and use private channels for sensitive reports.
-- Link the [Signal guide](SIGNAL.md), [classic shortcut comparison](PARITY.md) and [test notes](BETA-TESTING.md). Check each link from a signed-out browser.
-- Suggested website commit title is `Introduce the Signal beta.2 gallery, Disk Studio and session controls`.
+- Link the [Signal guide](SIGNAL.md), [classic shortcut comparison](PARITY.md) and [test notes](TESTING.md). Check each link from a signed-out browser.
+- Suggested website commit title is `Introduce Signal 3.1.0: gallery, Disk Studio and session controls`.

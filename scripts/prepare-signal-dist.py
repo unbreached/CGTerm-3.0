@@ -53,8 +53,8 @@ with TemporaryDirectory(dir=dist) as temp:
     stage = Path(temp)
     for artifact, prefix, files in [
         (source, 'CGTerm-3.0/', []),
-        (kit, 'CGTerm-Signal/', ['docs/SIGNAL.md', 'docs/WEBSITE-SIGNAL-BETA2.md',
-                                 'docs/PARITY.md', 'docs/BETA-TESTING.md', 'docs/signal*.png',
+        (kit, 'CGTerm-Signal/', ['docs/SIGNAL.md', 'docs/WEBSITE-SIGNAL.md',
+                                 'docs/PARITY.md', 'docs/TESTING.md', 'docs/signal*.png',
                                  'assets/fonts/Board-fonts.txt', 'assets/KEYBOARD-PROFILES.md',
                                  'src/config.c']),
     ]:

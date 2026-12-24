@@ -32,7 +32,7 @@ deps="$(cd "$stage" && DEB_HOST_ARCH="$arch" dpkg-shlibdeps -O "$app/bin/cgterm-
 test -n "$deps"
 cat > "$pkg/DEBIAN/control" <<CONTROL
 Package: cgterm-signal
-Version: $version~beta.$beta
+Version: $version${beta:+~beta.$beta}
 Architecture: $arch
 Section: net
 Priority: optional

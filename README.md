@@ -1,22 +1,21 @@
-# CGTerm Signal 3.1.0-beta.2
+# CGTerm Signal 3.1.0
 
-Beta 2 adds a board gallery, command search, desktop themes, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. See [what to test](docs/BETA-TESTING.md) and [the new controls](docs/SIGNAL.md#new-in-beta-2).
+CGTerm Signal is a desktop BBS client for C64, Amiga, Atari and DOS boards. With 3.1.0 it leaves beta and becomes the main CGTerm release. It adds a board gallery, command search, desktop themes, four sessions in tabs, session replay, library backups, Disk Studio and local music playback. Press **F11** on the desktop to see updates or disable the default GitHub check at launch. Press **O** in Radio to open a local music file. See [what is new](docs/SIGNAL.md#new-in-310) and [what has been tested](docs/TESTING.md).
 
 ![CGTerm Signal board gallery](docs/signal-gallery.png)
 
-[Download beta.2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Stable CGTerm 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9)
+[Download](https://github.com/unbreached/CGTerm-3.0/releases/latest) · [Installation and controls](docs/SIGNAL.md) · [Classic shortcuts](docs/PARITY.md) · [Changelog](CHANGELOG.md)
 
 Explore C64, Amiga, Atari and DOS bulletin boards in one desktop client. Save the welcome screen as a bookmark thumbnail, switch between four active sessions, browse disk images or listen to scene radio. Press **?** in Boards for shortcuts. Click the logo to read CGTERM.NFO.
 
-The beta uses a separate Signal profile. Start **CGTerm Signal** on macOS, **cgterm-signal.exe** on Windows or **cgterm-signal** on Linux. For a development build, install the [build dependencies](docs/SIGNAL.md), run `make`, then run `./bin/cgterm-signal`.
+Signal uses its own profile, separate from classic CGTerm. Start **CGTerm Signal** on macOS, **cgterm-signal.exe** on Windows or **cgterm-signal** on Linux. For a development build, install the [build dependencies](docs/SIGNAL.md), run `make`, then run `./bin/cgterm-signal`.
 
-Check the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) for system requirements and signing details. The public Atari profiles use compatible glyphs. Plain TCP sends credentials in clear text. Use direct TLS where the board supports it. Review screenshots before saving or sharing.
+Check the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/latest) for system requirements and signing details. The packages are not signed with a developer certificate. The public Atari profiles use compatible glyphs. Plain TCP sends credentials in clear text. Use direct TLS where the board supports it. Review screenshots before saving or sharing.
 
 ![CGTerm Signal with pixel-art computer previews and interactive floppy favorites](docs/signal-floppies.png)
 
-The original project documentation follows. Its release links and profile paths refer
-to classic CGTerm. In this copy, `bin/cgterm` still starts classic CGTerm. The older
-Workspace and Orbit development launchers open Signal.
+Classic CGTerm is still here: `bin/cgterm` in a source build, `cgterm.exe` in the Windows ZIP and the app in `CGTerm-3.0-macos.zip`. Its documentation follows. The profile paths in it
+refer to classic CGTerm. The older Workspace and Orbit development launchers open Signal.
 
 ---
 

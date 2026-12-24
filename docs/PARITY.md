@@ -96,7 +96,7 @@ The terminal accepts all 12 original flags, followed by optional `host [port]`.
 
 The inventory checks availability in source. It does not certify every shortcut on physical keyboards, every setting combination, live BBS compatibility or a native Windows installation.
 
-## Signal beta.2 additions
+## Signal 3.1.0 additions
 
 | Context | Command | Result |
 | --- | --- | --- |

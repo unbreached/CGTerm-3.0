@@ -4,19 +4,26 @@ Unicode true
 !include "FileFunc.nsh"
 !searchparse /file "..\src\version.h" '#define CGTERM_VERSION "' VERSION '"'
 !searchparse /file "..\src\version.h" '#define CGTERM_BETA "' BETA '"'
+!if "${BETA}" == ""
+  !define LABEL "${VERSION}"
+  !define FILEVERSION "${VERSION}.0"
+!else
+  !define LABEL "${VERSION}-beta.${BETA}"
+  !define FILEVERSION "${VERSION}.${BETA}"
+!endif
 !define PRODUCT "CGTerm Signal"
 !define APPKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\CGTermSignal"
 !define MUI_ICON "..\assets\Signal.ico"
 !define MUI_UNICON "..\assets\Signal.ico"
-Name "${PRODUCT} ${VERSION}-beta.${BETA}"
+Name "${PRODUCT} ${LABEL}"
 OutFile "..\dist\CGTerm-Signal-Setup.exe"
 InstallDir "$LOCALAPPDATA\Programs\CGTerm Signal"
 RequestExecutionLevel user
 SetCompressor /SOLID lzma
-VIProductVersion "${VERSION}.${BETA}"
+VIProductVersion "${FILEVERSION}"
 VIAddVersionKey "ProductName" "${PRODUCT}"
 VIAddVersionKey "FileDescription" "${PRODUCT} Setup"
-VIAddVersionKey "FileVersion" "${VERSION}-beta.${BETA}"
+VIAddVersionKey "FileVersion" "${LABEL}"
 VIAddVersionKey "LegalCopyright" "Genesis Project"
 !define MUI_ABORTWARNING
 !define MUI_FINISHPAGE_RUN "$INSTDIR\cgterm-signal.exe"
@@ -56,7 +63,7 @@ Section
   WriteRegStr HKCU "${APPKEY}" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "${APPKEY}" "DisplayIcon" "$INSTDIR\cgterm-signal.exe"
   WriteRegStr HKCU "${APPKEY}" "InstallLocation" "$INSTDIR"
-  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${VERSION}-beta.${BETA}"
+  WriteRegStr HKCU "${APPKEY}" "DisplayVersion" "${LABEL}"
   WriteRegDWORD HKCU "${APPKEY}" "NoModify" 1
   WriteRegDWORD HKCU "${APPKEY}" "NoRepair" 1
   ${GetSize} "$INSTDIR" "/S=0K" $0 $1 $2

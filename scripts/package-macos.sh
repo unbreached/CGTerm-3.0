@@ -46,7 +46,9 @@ LIBS="$APP/Contents/libs"
 VERSION="$(sed -n 's/^#define CGTERM_VERSION "\(.*\)"/\1/p' "$ROOT_DIR/src/version.h")"
 [ -n "$VERSION" ] || { echo "[!] could not read the version from src/version.h"; exit 1; }
 BETA="$(sed -n 's/^#define CGTERM_BETA "\(.*\)"/\1/p' "$ROOT_DIR/src/version.h")"
-echo "[*] CGTerm $VERSION-beta.$BETA"
+LABEL="$VERSION${BETA:+-beta.$BETA}"
+BUILD="$VERSION${BETA:+b$BETA}"
+echo "[*] CGTerm $LABEL"
 
 # Oldest macOS our own binaries should run on. The bundled Homebrew dylibs
 # are built for the build machine's macOS and usually need something newer;
@@ -84,7 +86,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
   <key>CFBundleDisplayName</key><string>${NAME}</string>
   <key>CFBundleExecutable</key><string>CGTerm</string>
   <key>CFBundleIdentifier</key><string>${IDENTIFIER}</string>
-  <key>CFBundleVersion</key><string>${VERSION}b${BETA}</string>
+  <key>CFBundleVersion</key><string>${BUILD}</string>
   <key>CFBundleShortVersionString</key><string>${VERSION}</string>
   <key>CFBundlePackageType</key><string>APPL</string>
   <key>CFBundleIconFile</key><string>AppIcon</string>

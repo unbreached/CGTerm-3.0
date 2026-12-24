@@ -3,6 +3,17 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── SIGNAL 3.1.0 · DECEMBER 2026 ───
+
+Signal leaves beta and becomes the main CGTerm release.
+
+- The features are those of 3.1.0-beta.2, listed below. Nothing else changed in the program.
+- The version reads 3.1.0 in About, Updates, the modem screen and the installers. The window title is CGTerm Signal.
+- Classic CGTerm stays in the source tree, in the Windows ZIP and in CGTerm-3.0-macos.zip.
+- Debian packages are built for main and for every release tag.
+
+See docs/TESTING.md for verification and known limitations.
+
 ─── SIGNAL 3.1.0-beta.2 · DECEMBER 2026 ───
 
 - Find commands and settings with Ctrl+K or Cmd+K. Switch directory layout with Ctrl+G or Cmd+G.
@@ -17,7 +28,7 @@ Genesis*Project · 2026
 - Check GitHub for stable and beta releases in the background on launch. Press F11 to see versions or disable the launch check.
 - Add experimental Linux packages and installer tests for each desktop platform.
 
-See docs/BETA-TESTING.md for verification and known limitations.
+See docs/TESTING.md for verification and known limitations.
 
 ─── SIGNAL 3.1.0-beta.1 · DECEMBER 2026 ───
 

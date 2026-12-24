@@ -42,7 +42,7 @@ for i, face in enumerate(['topaz_500_plus', 'microknight_plus', 'topaz_500', 'mi
     rows = bytes(int(b, 16) for b in re.findall('0x[0-9a-fA-F]{2}', path.read_text()))
     # Undo the 2x line doubling used for 8x16 ANSI art.
     bits(3+i, rows[::2], 8)
-# The public beta uses freely distributable strikes for the Atari modes.
+# The public packages use freely distributable strikes for the Atari modes.
 # Copy into dedicated slots so local rebuilds can still use original PSFs.
 if '--local-atari' in sys.argv[2:]:
     for i, face in enumerate(['atari-st-8x16', 'atari-st-8x8', 'Atari_ATASCII']):

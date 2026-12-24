@@ -1,12 +1,12 @@
-# CGTerm Signal 3.1.0-beta.2
+# CGTerm Signal 3.1.0
 
-This guide covers [Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2), including the gallery, command search and Disk Studio. See the [package and verification notes](BETA-TESTING.md) for what has been tested.
+This guide covers [CGTerm Signal 3.1.0](https://github.com/unbreached/CGTerm-3.0/releases/latest), including the gallery, command search and Disk Studio. See the [package and verification notes](TESTING.md) for what has been tested.
 
 Signal is a desktop BBS client for Commodore, Amiga, Atari and PC boards. Search and setup happen in a separate desktop view with readable text, persistent keyboard hints, and a detail panel that shows exactly where you are about to connect. Until you save a thumbnail, the card shows a pixel-art desk with a CRT, modem and computer matched to the board’s platform. Signal never calls a board to fetch artwork. The board directory is a set of bookmarks, with no promise that a board is online.
 
 ![Signal on first launch](signal.png)
 
-## New in Beta 2
+## New in 3.1.0
 
 ![Board gallery with the offline sample directory](signal-gallery.png)
 
@@ -38,14 +38,14 @@ The check makes an HTTPS request to GitHub. GitHub sees the connection IP addres
 
 ![Installed version, startup check and link to GitHub](signal-updates.png)
 
-## Try the beta
+## Install
 
-Download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a sample directory without dialing a board.
+Download the appropriate package from [GitHub Releases](https://github.com/unbreached/CGTerm-3.0/releases/latest). On macOS open the disk image and drag **CGTerm Signal** into Applications. For a development build, run `make` and `./bin/cgterm-signal` from the project root or use **Launch CGTerm Signal.command**. The first launch opens a sample directory without dialing a board.
 
-| Beta package | Installation and scope |
+| Package | Installation and scope |
 | --- | --- |
 | `CGTerm-Signal.dmg` or `CGTerm-Signal-macos.zip` | Apple silicon, macOS 26.0 or later for this bundle. Ad hoc signature, no notarization. |
-| `CGTerm-Signal-Setup.exe` | Windows x86 beta. Choose English, Swedish or German. Installs for the current user with a Start menu entry and optional desktop shortcut. Unsigned. The installer has been tested on a Windows runner. |
+| `CGTerm-Signal-Setup.exe` | Windows x86. Choose English, Swedish or German. Installs for the current user with a Start menu entry and optional desktop shortcut. Unsigned. The installer has been tested on a Windows runner. |
 | `CGTerm-3.0-win32.zip` | Extract the whole directory and start `win32/cgterm-signal.exe`. The archive also includes classic CGTerm. |
 | `CGTerm-Signal-amd64.deb` or `CGTerm-Signal-arm64.deb` | Debian 12 builds for x86-64 or ARM64. Open with a package manager, or run `sudo apt install ./CGTerm-Signal-amd64.deb` from your download folder, choosing the matching file. Launch **CGTerm Signal** or run `cgterm-signal`. |
 
@@ -105,7 +105,7 @@ The desktop and terminal share one window. Switching boards preserves the window
 
 ![Selecting an Amiga profile](signal-profiles.png)
 
-The public beta uses [compatible Atari glyphs](../assets/fonts/Board-fonts.txt). Some extended characters and graphics differ from original hardware.
+The public packages use [compatible Atari glyphs](../assets/fonts/Board-fonts.txt). Some extended characters and graphics differ from original hardware.
 
 Bitmap cells are fitted to the terminal with nearest-neighbor sampling. Standard VGA 8 × 16 fits at whole-pixel scales with 2× and 4× zoom. At 3×, some source pixels cover an extra screen pixel. The 9-pixel VGA and other grids may also require fractional scaling. **Settings → Terminal → CRT effects** cycles through combinations of scanlines, glow and curvature. Choose Off for the cleanest bitmap text. Platform palettes and control sequences are approximations. Individual boards can use extensions.
 
@@ -374,4 +374,4 @@ CGTERM_STRESS=1 make test-signal OBJDIR=build/sansignal \
 | Windows from a Unix build host with i686 MinGW-w64, CMake, NSIS, Python 3 and 7-Zip | `bash scripts/cross-compile-win.sh && python3 scripts/package-signal-windows.py` |
 | Debian with dpkg-dev and desktop-file-utils | `bash scripts/package-signal-linux.sh` |
 
-See the [beta release notes](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) for the tested platforms and known limitations.
+See the [release notes](https://github.com/unbreached/CGTerm-3.0/releases/latest) for the tested platforms and known limitations.

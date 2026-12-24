@@ -336,7 +336,7 @@ int main(int argc, char *argv[]) {
   orbit_init();
 #endif
   gfx_status_enable(cfg_statusline);
-  if (gfx_init(cfg_fullscreen, orbit_enabled ? "CGTerm Signal Beta" : "CGTerm")) {
+  if (gfx_init(cfg_fullscreen, orbit_enabled ? "CGTerm Signal" : "CGTerm")) {
       printf("Killing because of GFX");
       return(15);
   }

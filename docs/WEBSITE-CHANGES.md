@@ -1,4 +1,24 @@
-# Website changes for the 3.0.9 release (www.cgterm.se)
+# Website changes (www.cgterm.se)
+
+## 3.1.0: Signal becomes the main release
+
+- Version strings move to **3.1.0** and the product name on the page becomes
+  **CGTerm Signal**. News copy, screenshots and alt text are in
+  [WEBSITE-SIGNAL.md](WEBSITE-SIGNAL.md).
+- The three classic download buttons need no change: 3.1.0 still carries
+  `CGTerm-3.0-win32.zip`, `CGTerm-3.0-macos.zip` and
+  `CGTerm-3.0-source.tar.gz`, and it is marked "latest". The Windows ZIP
+  holds both `cgterm.exe` and `cgterm-signal.exe`. The Mac ZIP with that
+  name holds classic CGTerm.
+- New buttons for Signal:
+  `releases/latest/download/CGTerm-Signal.dmg` (Mac),
+  `CGTerm-Signal-Setup.exe` (Windows),
+  `CGTerm-Signal-amd64.deb` and `CGTerm-Signal-arm64.deb` (Debian 12).
+- Add the 3.1.0 block from CHANGELOG.md above the 3.0.9 block.
+
+The notes for 3.0.9 follow.
+
+# Website changes for the 3.0.9 release
 
 The live page's source is not in this repository, so the text below is
 written to be pasted into the live page. Package file names stay

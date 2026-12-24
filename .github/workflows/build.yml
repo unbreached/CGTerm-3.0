@@ -3,7 +3,7 @@ name: build
 on:
   push:
     branches: ['**']
-    tags: ['v*-beta.*']
+    tags: ['v*']
   workflow_dispatch:
   pull_request:
 
@@ -47,7 +47,7 @@ jobs:
 
   # Build the downloads on their target architectures with Debian 12 libraries.
   signal-debian:
-    if: github.ref == 'refs/heads/develop/signal-next' || (startsWith(github.ref, 'refs/tags/v') && contains(github.ref, '-beta.'))
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/develop/signal-next' || startsWith(github.ref, 'refs/tags/v')
     strategy:
       fail-fast: false
       matrix:

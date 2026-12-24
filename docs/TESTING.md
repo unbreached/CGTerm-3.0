@@ -1,6 +1,6 @@
-# Signal 3.1.0-beta.2 test guide
+# Signal 3.1.0 test notes
 
-[Download Beta 2](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.1.0-beta.2) or keep [stable 3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9). Beta 1 and Beta 2 share the Signal profile.
+[Download 3.1.0](https://github.com/unbreached/CGTerm-3.0/releases/latest). It is the Beta 2 code with the final version number and shares the Signal profile with both betas, so close a beta before starting it. [3.0.9](https://github.com/unbreached/CGTerm-3.0/releases/tag/v3.0.9) remains available as the last classic-only release.
 
 ## A ten-minute tour
 
@@ -26,17 +26,19 @@ The [build workflow](https://github.com/unbreached/CGTerm-3.0/actions/workflows/
 
 ## Local and CI checks
 
+The table describes the checks made on the Beta 2 build. 3.1.0 is the same code with the final version number. For 3.1.0 the macOS suites were rerun and the macOS and Windows packages rebuilt on the same machine, and the build workflow repeats the Debian, Windows installer and sanitizer checks on every push to `main`.
+
 | Area | Evidence and limits |
 | --- | --- |
 | macOS | Apple silicon. Classic, Signal, TLS and stress tests passed. The ZIP was extracted outside the source tree. App signature and original icon checked. It rendered a 960 × 672 preview with a fresh profile. DMG passed image verification. This local build requires macOS 26.0 or newer because of its bundled libraries. Ad hoc signature only. |
 | Windows | Cross-compiled 32-bit portable ZIP and per-user NSIS installer. Verified all 69 packaged files after extraction. Unsigned. Silent setup, launch, reinstall, uninstall and profile preservation passed on a GitHub-hosted Windows runner. Interactive testing is still welcome. |
 | Debian 12 | ARM64 installation, launch and uninstall passed. The profile remained. ASan and UBSan suites ran on ARM64. The earlier x86-64 preview was extracted and launched with QEMU. The rendered previews matched. |
-| AppImage | Experimental, separate from the Beta 2 downloads. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
-| Flatpak | Experimental, separate from the Beta 2 downloads. Uses Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
+| AppImage | Experimental, separate from the release downloads. ARM64 extract-and-run and the x86-64 extracted payload under QEMU matched Debian previews. Normal FUSE mounting and other distributions need testing. The bundles rely on host glibc, libcurl, libsecret, X11 and audio runtimes. |
+| Flatpak | Experimental, separate from the release downloads. Uses Freedesktop 25.08. ARM64 installed, launched in Flatpak and uninstalled. x86-64 payload tested under QEMU with its runtime libraries. Both matched Debian previews. The loader printed symbol version warnings for curl and ncurses libraries. Test networking, keyring access, display and sound before distribution. External VICE and VSID are outside the sandbox. |
 | Radio and updates | Four streams decoded. Starting radio with two loopback connections and startup sound disabled produced audio samples on a dummy device. A background GitHub check recognized beta and stable tags. A fresh launch with the preference disabled stayed idle. No speaker or headphone listening test. |
 | Terminal and files | Tests include 15 profiles, 20,000 scrollback rows, 100 desktop view cycles, background Telnet, thumbnails, disk copy and undo, damaged backups, session replay and transfer history. Hardware checks use fixtures. Real C64 Ultimate, physical keyboards and a full human BBS session still need testing. |
 
-The final two-minute test passed 480 tab checks and verified 61,440 incoming bytes. The separate 24-hour loopback run started on the transport revision `5a70eba`. It checks four tabs with distinct payloads and replies, without real boards, radio or file transfers. Its result is pending. Running time and a clean short test do not establish that the full duration passed.
+The final two-minute test passed 480 tab checks and verified 61,440 incoming bytes. The separate 24-hour loopback run on the transport revision `5a70eba` completed on 21 December 2026: 345,600 tab checks and 44,236,800 bytes verified, no failed check. It checks four tabs with distinct payloads and replies, without real boards, radio or file transfers. A repeat run stopped after 16 hours when the test saw a key, mouse or quit event it had not sent. No traffic check had failed at that point and the cause has not been established.
 
 ## Reproduce the checks
 
