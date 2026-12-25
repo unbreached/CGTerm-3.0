@@ -71,7 +71,10 @@ Using the install script (recommended):
 
     ./scripts/install-macos.sh
 
-This builds a native .app bundle and installs to /Applications.
+This builds CGTerm Signal as a native .app bundle and offers to install
+it to /Applications. For classic CGTerm instead:
+
+    ./scripts/install-macos.sh --classic
 
 Dependencies (Homebrew):
 

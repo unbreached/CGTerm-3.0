@@ -1,9 +1,22 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+# Installs CGTerm Signal. "--classic" installs classic CGTerm instead.
+APP_NAME="CGTerm Signal"
+PACKAGE_ARGS=(--signal)
+RUN_BINARY=cgterm-signal
+if [ "${1:-}" = --classic ]; then
+    APP_NAME="CGTerm"
+    PACKAGE_ARGS=()
+    RUN_BINARY=cgterm
+elif [ -n "${1:-}" ]; then
+    echo "usage: $0 [--classic]"
+    exit 1
+fi
+
 echo ""
 echo " ============================================"
-echo "  CGTerm 3.0 - macOS Installation"
+echo "  $APP_NAME - macOS Installation"
 echo " ============================================"
 echo ""
 
@@ -102,7 +115,6 @@ echo "[*] All required dependencies OK"
 echo ""
 
 # Build
-APP_NAME="CGTerm"
 APP_BUNDLE="${APP_NAME}.app"
 DIST_DIR="${ROOT_DIR}/dist"
 APP_DIR="${DIST_DIR}/${APP_BUNDLE}"
@@ -114,7 +126,7 @@ mkdir -p "$DIST_DIR"
 rm -rf "$APP_DIR"
 
 echo "[*] Building the self-contained app bundle (package-macos.sh)..."
-if ! "$ROOT_DIR/scripts/package-macos.sh"; then
+if ! "$ROOT_DIR/scripts/package-macos.sh" ${PACKAGE_ARGS[@]+"${PACKAGE_ARGS[@]}"}; then
     echo "[!] Bundle build failed"
     exit 1
 fi
@@ -122,7 +134,7 @@ echo "[+] App bundle created: $APP_DIR"
 
 # Install to /Applications (optional)
 echo ""
-INSTALL_APP_PATH="/Applications/CGTerm.app"
+INSTALL_APP_PATH="/Applications/${APP_BUNDLE}"
 REPLY=n
 if [ -t 0 ]; then
     read -p "[?] Install to $INSTALL_APP_PATH? [y/N] " -n 1 -r
@@ -139,16 +151,16 @@ if [[ $REPLY =~ ^[Yy]$ ]]; then
     echo "[+] Installed to $INSTALL_APP_PATH"
 else
     echo "[*] Skipped. You can run from: $APP_DIR"
-    echo "    Or copy manually: cp -r $APP_DIR /Applications/"
+    echo "    Or copy manually: cp -R \"$APP_DIR\" /Applications/"
 fi
 
 echo ""
 echo " ============================================"
 echo "  Installation complete!"
 echo ""
-echo "  Run CGTerm from:"
-echo "    - /Applications/CGTerm.app (if installed)"
+echo "  Run $APP_NAME from:"
+echo "    - $INSTALL_APP_PATH (if installed)"
 echo "    - $APP_DIR"
-echo "    - $ROOT_DIR/bin/cgterm (command line)"
+echo "    - $ROOT_DIR/bin/$RUN_BINARY (command line)"
 echo " ============================================"
 echo ""
