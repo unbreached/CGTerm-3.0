@@ -1876,6 +1876,12 @@ int gfx_show_startup_art(void) {
   return art_active;
 }
 
+/* For a caller that draws on the screen surface itself, where gfx_vbl()
+ * cannot tell that the picture has been replaced. */
+void gfx_stop_startup_art(void) {
+  art_active = 0;
+}
+
 /* Called from gfx_vbl(). had_output: something else was drawn this frame. */
 static void art_tick(int had_output) {
   Uint32 now;

@@ -168,6 +168,27 @@ static void session_reset(void) {
   ui_autostart_reset();
 }
 
+/* Signal opens with the animated ANSI logo, as classic CGTerm does. A key
+ * or a click moves on to the desktop, and so do six seconds without one.
+ * Skipped for the rendered preview that the package tests ask for. */
+static void signal_boot_art(void) {
+  const char *preview = getenv("CGTERM_ORBIT_PREVIEW");
+  Uint32 start;
+  int done = 0;
+  if ((preview && *preview) || !gfx_show_startup_art()) return;
+  start = timer_get_ticks();
+  while (!done && timer_get_ticks() - start < 6000) {
+    SDL_Event ev;
+    while (SDL_PollEvent(&ev)) {
+      if (ev.type == SDL_QUIT) exit(0);
+      if (ev.type == SDL_KEYDOWN || ev.type == SDL_MOUSEBUTTONDOWN) done = 1;
+    }
+    gfx_vbl();
+    timer_delay(20);
+  }
+  gfx_stop_startup_art();
+}
+
 int main(int argc, char *argv[]) {
   int c = 0;
   unsigned char k;
@@ -486,7 +507,10 @@ int main(int argc, char *argv[]) {
   if (cfg_signal_profile && !cfg_migrate_logins())
     menu_draw_message_timed("Legacy login disabled. Check plaintext notes (Auto-login).", 5000);
   if (orbit_enabled) releases_startup();
-  if (orbit_enabled && !cfg_host) orbit_show();
+  if (orbit_enabled && !cfg_host) {
+    signal_boot_art();
+    orbit_show();
+  }
 
   for (;;) {
     int private_input = 0;

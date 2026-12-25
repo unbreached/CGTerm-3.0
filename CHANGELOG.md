@@ -3,6 +3,11 @@ CGTERM 3.0 / SCENE EDITION
 FULL CHANGELOG / NFO
 Genesis*Project · 2026
 ══════════════════════════════════════════════════════════════════════
+─── AFTER 3.1.0 · NOT YET RELEASED ───
+
+- Signal opens with the animated ANSI logo by nail / fire, as classic CGTerm does. A key or a click goes on to the desktop, and so do six seconds without one.
+- scripts/install-macos.sh installs CGTerm Signal. Use --classic for classic CGTerm.
+
 ─── SIGNAL 3.1.0 · DECEMBER 2026 ───
 
 Signal leaves beta and becomes the main CGTerm release.
